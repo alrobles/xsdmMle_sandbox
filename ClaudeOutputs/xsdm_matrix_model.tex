@@ -1,0 +1,279 @@
+\documentclass[12pt]{article}
+
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{bm}
+\usepackage{natbib}
+
+\geometry{margin=1in}
+
+\newtheorem{proposition}{Proposition}
+
+\title{The matrix xsdm model: likelihood and structural non-identifiability}
+\author{Claude, after background and direction provided by Daniel C.\ Reuman\\
+\small Department of Ecology and Evolutionary Biology and\\
+\small Center for Ecological Research, University of Kansas}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This document describes a generalization of the xsdm model \citep{Berti2025} in which 
+population dynamics are represented by a two-stage (juvenile/adult) matrix model rather 
+than the scalar Lewontin--Cohen model. We state the model structure, define the 
+likelihood function using Tuljapurkar's approximation for the long-term stochastic growth 
+rate, and identify and resolve a structural non-identifiability in the parameters.
+\end{abstract}
+
+\section{Model structure}
+
+\subsection{Population dynamics}
+
+We consider a two-stage population vector $\vec{p}_t = (p_{J,t},\, p_{A,t})^\top$, where 
+$p_{J,t}$ and $p_{A,t}$ denote juvenile and adult abundances at time $t$, respectively. 
+Population dynamics follow
+\begin{equation}
+    \vec{p}_{t+1} = M_t \vec{p}_t,
+\end{equation}
+where $M_t$ is a $2 \times 2$ non-negative matrix,
+\begin{equation}
+    M_t = \begin{pmatrix} f_{J,t} & f_{A,t} \\ s_{J,t} & s_{A,t} \end{pmatrix}.
+\end{equation}
+Here $f_{J,t} \geq 0$ and $f_{A,t} \geq 0$ are the fecundities of juveniles and adults, 
+respectively, and $s_{J,t} \in [0,1]$ and $s_{A,t} \in [0,1]$ are their survival 
+probabilities.
+
+\subsection{Growth--environment functions}
+
+Each non-zero entry of $M_t$ is assumed to depend on a single environmental variable, 
+though different entries may depend on different variables (or on the same one). Let 
+$e_{ij,t}$ denote the environmental variable driving the $(i,j)$ entry at time $t$. We 
+adopt the asymmetric Gaussian growth--environment function
+\begin{equation}\label{eq:gef}
+    m_{ij,t} = f_{\max,ij} \exp\!\left(-\frac{1}{2}
+    \left(\frac{e_{ij,t} - \mu_{ij}}{\sigma_{ij}(e_{ij,t},\mu_{ij})}\right)^2\right),
+\end{equation}
+where
+\begin{equation}
+    \sigma_{ij}(e_{ij,t}, \mu_{ij}) =
+    \begin{cases}
+        \sigma_{ij,L} & \text{if } e_{ij,t} \leq \mu_{ij}, \\
+        \sigma_{ij,R} & \text{if } e_{ij,t} > \mu_{ij},
+    \end{cases}
+\end{equation}
+with $\sigma_{ij,L} > 0$ and $\sigma_{ij,R} > 0$. The parameter $f_{\max,ij} > 0$ is 
+the maximum value of the $(i,j)$ entry (attained when $e_{ij,t} = \mu_{ij}$), and 
+$\mu_{ij}$ is the optimal value of the environmental variable for that entry. For 
+survival entries we additionally require $f_{\max,ij} \leq 1$.
+
+The full parameter set for the growth--environment functions is
+\begin{equation}
+    \theta_1 = \bigl\{f_{\max,ij},\, \mu_{ij},\, \sigma_{ij,L},\, \sigma_{ij,R}
+    \bigr\}_{(i,j)\,:\,m_{ij}\not\equiv 0}.
+\end{equation}
+
+\subsection{The long-term stochastic growth rate via Tuljapurkar's approximation}
+
+Given an environmental time series at a location, equation~\eqref{eq:gef} yields a 
+sequence of matrices $M_t$. Following \citet[][p.\ 397]{Caswell2001}, we write
+\begin{equation}
+    M_t = \bar{A} + D_t,
+\end{equation}
+where $\bar{A} = E[M_t]$ is the mean matrix and $D_t = M_t - \bar{A}$ is the deviation. 
+The mean matrix and its dominant eigenvalue $\lambda_1$ (with corresponding right 
+eigenvector $\mathbf{w}_1$ and left eigenvector $\mathbf{v}_1$, scaled so that 
+$\langle \mathbf{w}_i, \mathbf{v}_i\rangle = 1$) are computed from the observed 
+environmental time series at each location.
+
+We use Tuljapurkar's approximation \citep[][eqs.\ 14.65--14.67]{Caswell2001}:
+\begin{equation}\label{eq:tulja}
+    \mathrm{ltsgr} \approx \log\lambda_1 - \frac{\tau^2}{2\lambda_1^2} 
+    + \frac{\theta}{\lambda_1^2},
+\end{equation}
+where
+\begin{align}
+    \tau^2 &= (\mathbf{v}_1 \otimes \mathbf{v}_1)^\top\, \mathbf{C}_0\, 
+              (\mathbf{w}_1 \otimes \mathbf{w}_1), \label{eq:tau2}\\
+    \theta &= \sum_{j=2}^{m} (\mathbf{v}_1 \otimes \mathbf{v}_j)^\top
+              \left(\sum_{h=1}^{H} 
+              \left(\frac{\lambda_j}{\lambda_1}\right)^{h-1} \mathbf{C}_h\right)
+              (\mathbf{w}_j \otimes \mathbf{w}_1),\label{eq:theta}
+\end{align}
+and $m = 2$ for our $2\times 2$ matrices. The lag-$i$ autocovariance matrix of the 
+vital rates is
+\begin{equation}
+    \mathbf{C}_i = E(D_{t+i} \otimes D_t).
+\end{equation}
+In equation~\eqref{eq:theta}, the infinite sum has been replaced by a finite 
+approximation truncated at lag $H$, chosen large enough that the terms $(\lambda_j / 
+\lambda_1)^{h-1}$ are negligible. In practice, $\bar{A}$, $\lambda_1$, the eigenvectors, 
+and all $\mathbf{C}_i$ are estimated empirically from the observed time series 
+$\{e_{ij,t}\}$ at each location.
+
+\subsection{The detection link}
+
+The habitat suitability of a location is modelled as a sigmoid function of the 
+long-term stochastic growth rate. The probability of detection at a geographically 
+accessible location is
+\begin{equation}\label{eq:detlink}
+    P(X = 1) = \frac{p_d}{1 + \exp\!\bigl(-b(\mathrm{ltsgr} - c)\bigr)},
+\end{equation}
+with parameters $p_d \in (0,1]$, $b > 0$, and $c \in \mathbb{R}$.
+
+\subsection{The likelihood}
+
+Let $\mathcal{P}$ denote the set of locations with observed presences and $\mathcal{A}$ 
+the set of locations with observed absences or pseudo-absences. For location $k$, let 
+$P_k$ denote the probability of detection computed by substituting the location's 
+$\mathrm{ltsgr}_k$ into equation~\eqref{eq:detlink}. The likelihood is
+\begin{equation}\label{eq:likelihood}
+    L = \prod_{k \in \mathcal{P}} P_k \;\prod_{k \in \mathcal{A}} (1 - P_k).
+\end{equation}
+The complete parameter vector is $(\theta_1, p_d, b, c)$, where $\theta_1$ collects the 
+growth--environment function parameters for all non-zero matrix entries.
+
+\section{Structural non-identifiability and its resolution}
+
+\subsection{The non-identifiability}
+
+We now show that the likelihood~\eqref{eq:likelihood} exhibits a structural 
+non-identifiability involving the $f_{\max,ij}$ parameters and the detection link 
+parameter $c$.
+
+\begin{proposition}\label{prop:confounding}
+Let $\alpha > 0$ be any scalar. Replacing $f_{\max,ij}$ by $\alpha f_{\max,ij}$ for all 
+$(i,j)$ such that $m_{ij} \not\equiv 0$, and simultaneously replacing $c$ by 
+$c - \log\alpha$, leaves the likelihood~\eqref{eq:likelihood} unchanged.
+\end{proposition}
+
+\begin{proof}
+We trace the effect of the replacement $f_{\max,ij} \to \alpha f_{\max,ij}$ through the 
+model.
+
+\medskip
+\noindent\textit{Effect on $M_t$ and its mean.}
+By equation~\eqref{eq:gef}, each entry $m_{ij,t}$ is proportional to $f_{\max,ij}$, so 
+scaling all $f_{\max,ij}$ by $\alpha$ scales the entire matrix: $M_t \to \alpha M_t$ 
+and hence $\bar{A} \to \alpha \bar{A}$, $D_t \to \alpha D_t$.
+
+\medskip
+\noindent\textit{Effect on $\lambda_1$ and the eigenvectors.}
+Since $(\alpha \bar{A})\mathbf{w}_1 = \alpha\bar{A}\mathbf{w}_1 = \alpha\lambda_1 
+\mathbf{w}_1$, the right eigenvectors of $\alpha\bar{A}$ are unchanged and the dominant 
+eigenvalue becomes $\alpha\lambda_1$. The same argument applies to the left eigenvectors. 
+Thus
+\begin{equation}
+    \log\lambda_1 \;\to\; \log(\alpha\lambda_1) = \log\lambda_1 + \log\alpha.
+\end{equation}
+
+\medskip
+\noindent\textit{Effect on $\tau^2$.}
+Since $D_t \to \alpha D_t$, we have $\mathbf{C}_0 \to \alpha^2 \mathbf{C}_0$. The 
+eigenvectors are unchanged, so from equation~\eqref{eq:tau2}:
+\begin{equation}
+    \tau^2 \;\to\; \alpha^2\tau^2.
+\end{equation}
+The dominant eigenvalue scales as $\lambda_1 \to \alpha\lambda_1$, so $\lambda_1^2 \to 
+\alpha^2\lambda_1^2$. Therefore
+\begin{equation}
+    \frac{\tau^2}{2\lambda_1^2} \;\to\; \frac{\alpha^2\tau^2}{2\alpha^2\lambda_1^2} 
+    = \frac{\tau^2}{2\lambda_1^2}.
+\end{equation}
+
+\medskip
+\noindent\textit{Effect on $\theta$.}
+Similarly, $\mathbf{C}_h \to \alpha^2 \mathbf{C}_h$ for all $h$. The ratios 
+$\lambda_j/\lambda_1$ are unchanged (all eigenvalues scale by the same factor $\alpha$), 
+as are all eigenvectors. Therefore $\theta \to \alpha^2\theta$, and
+\begin{equation}
+    \frac{\theta}{\lambda_1^2} \;\to\; \frac{\alpha^2\theta}{\alpha^2\lambda_1^2} 
+    = \frac{\theta}{\lambda_1^2}.
+\end{equation}
+
+\medskip
+\noindent\textit{Net effect on the ltsgr.}
+From equation~\eqref{eq:tulja}:
+\begin{equation}
+    \mathrm{ltsgr} \;\to\; \log\lambda_1 + \log\alpha - \frac{\tau^2}{2\lambda_1^2} 
+    + \frac{\theta}{\lambda_1^2} = \mathrm{ltsgr} + \log\alpha.
+\end{equation}
+
+\medskip
+\noindent\textit{Effect on the detection link.}
+Substituting into equation~\eqref{eq:detlink}:
+\begin{align}
+    \frac{p_d}{1+\exp(-b(\mathrm{ltsgr}+\log\alpha - c))}
+    &= \frac{p_d}{1+\exp(-b(\mathrm{ltsgr} - (c - \log\alpha)))},
+\end{align}
+which is identical to the original detection probability with $c$ replaced by $c - 
+\log\alpha$. Consequently, if we simultaneously set $c \to c - \log\alpha$, the 
+detection probabilities $P_k$ at every location are unchanged, and the 
+likelihood~\eqref{eq:likelihood} is unchanged.
+\end{proof}
+
+\subsection{Interpretation}
+
+Proposition~\ref{prop:confounding} shows that the overall scale of the $f_{\max,ij}$ 
+parameters is not separately identifiable from $c$. Only the relative values of the 
+$f_{\max,ij}$ and the combination $c - \log\alpha$ (for the implicit scale $\alpha$) can 
+be inferred from the data. This is an exact analogue of the non-identifiability found in 
+the scalar xsdm model \citep{Berti2025}, and its interpretation is the same: it is 
+impossible to distinguish a species that is highly viable but difficult to detect from 
+one that is less viable but easier to detect.
+
+\subsection{Resolution}
+
+The non-identifiability can be resolved by fixing one parameter, with the choice being 
+primarily a matter of interpretive convenience. We describe two natural approaches.
+
+\paragraph{Fix $c = 0$.} 
+Setting $c = 0$ and allowing all $f_{\max,ij}$ to be free parameters resolves the 
+non-identifiability. Under this convention, $c = 0$ means that a location where 
+$\mathrm{ltsgr} = 0$ is assigned detection probability $p_d / 2$, i.e., the species is 
+assumed to be half as detectable there as under ideal conditions. Fitted values of the 
+$f_{\max,ij}$ are then contingent on this assumption; they can all be multiplied by any 
+positive scalar if $c$ is permitted to vary, with no change to the fit.
+
+\paragraph{Fix one $f_{\max,kl}$.}
+Alternatively, pick any pair of indices $(k,l)$ for which $m_{kl} \not\equiv 0$, set 
+$f_{\max,kl}$ to a chosen positive constant (subject to $f_{\max,kl} \leq 1$ for 
+survival entries), and allow $c$ and all remaining $f_{\max,ij}$ to be free parameters. 
+This approach may be preferable when prior knowledge suggests a reasonable value for one 
+particular entry.
+
+\paragraph{Note.}
+It is \emph{not} permissible to fix all $f_{\max,ij}$ to the same value (e.g., all 
+equal to 1), as this would over-constrain the model by removing the ability to represent 
+the relative magnitudes of the matrix entries.
+
+\subsection{Conjecture on further non-identifiabilities}
+
+We conjecture that the non-identifiability identified above is the only structural 
+non-identifiability in the model. This conjecture is supported by analogy with the 
+scalar xsdm model, for which no additional non-identifiabilities were found beyond the 
+analogous one. It is recommended that, upon implementation, posterior samples be plotted 
+for all pairs of parameters to check empirically for any further structural or 
+statistical non-identifiability.
+
+\bibliographystyle{plainnat}
+\begin{thebibliography}{9}
+
+\bibitem[Berti et al.(2025)]{Berti2025}
+Berti, E., Fern\'{a}ndez, A.L.R., Rosenbaum, B., Peterson, T.A., Sober\'{o}n, J., and 
+Reuman, D.C.\ (2025).
+\newblock The impacts of climate variability on the niche concept and distributions of 
+species.
+\newblock \emph{bioRxiv}.
+
+\bibitem[Caswell(2001)]{Caswell2001}
+Caswell, H.\ (2001).
+\newblock \emph{Matrix Population Models: Construction, Analysis, and Interpretation}, 
+2nd ed.
+\newblock Sinauer Associates, Sunderland, MA.
+
+\end{thebibliography}
+
+\end{document}

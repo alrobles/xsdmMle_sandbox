@@ -1,0 +1,2094 @@
+
+===== FILE: R/build_orthogonal_matrix.R =====
+#' Build an orthogonal matrix from a real-parameter vector
+#'
+#' Constructs a \eqn{k \times k} orthogonal matrix \eqn{O} by exponentiating a
+#' skew-symmetric matrix \eqn{S} built from the lower-triangular entries of the
+#' input vector. Specifically, the function sets \eqn{S_{ij}} (for \eqn{i>j})
+#' from `entries`, mirrors it to enforce \eqn{S = L - L^\top}, and returns
+#' `expm::expm(S)`, which is guaranteed orthogonal because
+#' \eqn{\exp(S)} is orthogonal whenever \eqn{S} is real skew-symmetric.
+#'
+#' The dimension `k` is inferred from `length(entries)` via the relation
+#' \eqn{n = k(k-1)/2}, so `length(entries)` must equal a triangular number.
+#'
+#' @param entries A numeric vector (possibly `NULL`). If `NULL`, returns the
+#'   `1 x 1` identity. Otherwise, its length must be \eqn{n = k(k-1)/2} for some
+#'   integer \eqn{k \ge 2}, supplying the strictly lower-triangular entries of a
+#'   skew-symmetric generator.
+#'
+#' @returns A `k x k` orthogonal matrix. If `entries` is `NULL`, returns
+#'   `matrix(1, 1, 1)` (identity).
+#'
+#' @details
+#' - Dimension inference uses \eqn{k = \frac{1 + \sqrt{1 + 8n}}{2}} where
+#'   \eqn{n = \text{length(entries)}}. If \eqn{k} is not an integer, the input is
+#'   invalid and an error is thrown.
+#' - Orthogonality follows from the fact that \eqn{S^\top = -S} implies
+#'   \eqn{\exp(S)^\top \exp(S) = I}.
+#'
+#' @examples
+#' # 1x1 identity (NULL input)
+#' build_orthogonal_matrix(NULL)
+#'
+#' # 2x2 orthogonal matrix from one parameter
+#' O2 <- build_orthogonal_matrix(0.0)
+#' all.equal(t(O2) %*% O2, diag(2))  # should be TRUE
+#'
+#' # 3x3 example: length(entries) = 3 (= 3*2/2), so k = 3
+#' O3 <- build_orthogonal_matrix(c(0.1, -0.2, 0.3))
+#' all.equal(t(O3) %*% O3, diag(3), tolerance = 1e-10)
+#'
+#' @export
+build_orthogonal_matrix <- function(entries) {
+  # Validate type: numeric vector or NULL; no NAs allowed.
+  checkmate::assert_numeric(entries, any.missing = FALSE, null.ok = TRUE)
+  
+  # NULL => 1x1 identity
+  if (is.null(entries)) {
+    return(matrix(1, 1, 1))
+  }
+  
+  # Infer k from n = length(entries) using n = k*(k-1)/2
+  n <- length(entries)
+  k_real <- 0.5 * (1 + sqrt(1 + 8 * n))
+  k <- as.integer(round(k_real))
+  
+  # Ensure k is a valid integer solution
+  if (k <= 1L || k * (k - 1L) / 2L != n) {
+    stop(
+      "Invalid 'entries' length: must be a triangular number n = k*(k-1)/2 ",
+      "for some integer k >= 2. Got n = ", n, "."
+    )
+  }
+  
+  # Build a k x k skew-symmetric matrix S from lower-triangular entries.
+  S <- matrix(0, nrow = k, ncol = k)
+  S[lower.tri(S)] <- entries
+  S <- S - t(S)  # enforce skew-symmetry: S^T = -S
+  
+  # Exponentiate to obtain an orthogonal matrix: O = expm(S)
+  O <- expm::expm(S)
+  return(O)
+}
+
+
+===== FILE: R/cmcc_cm_bio12.R =====
+#' @title Time series of annual precipitation
+#' @description A SpatRaster with with 22 x 44 cells and 30 layers representing
+#' the annual average temperature for the years 1970-1999. 
+#' @format A raster time series with 30 years of bio01 data
+#' @details The Annual precipitation is also known as the bioclimatic
+#' variable 12 (bio1). Data was obtained from CHELSA v.1 for the Earth system
+#' model CMCC. We compute bio12 (Anual precipitation) for a 30 years time series
+#' @source <https://www.chelsa-climate.org/>
+"cmcc_cm_bio12"
+
+===== FILE: R/cmcc_cm_bio1.R =====
+#' @title Time series of annual average temperature
+#' @description A SpatRaster with with 22 x 44 cells and 30 layers representing
+#' the annual average temperature for the years 1970-1999. 
+#' @format A raster time series with 30 years of bio01 data
+#' @details The Annual average temperature is also known as the bioclimatic
+#' variable 01 (bio1) Data was obtained from CHELSA v.1 for the Earth system
+#' model CMCC. We compute bio01 (Anual tas average) for a 30 years time series
+#' @source <https://www.chelsa-climate.org/>
+"cmcc_cm_bio1"
+===== FILE: R/create_mask.R =====
+
+#' Create a parameter mask aligned with `make_mask_names()`
+#'
+#' Constructs a named numeric vector (the *mask*) whose names and length
+#' match the canonical schema returned by [make_mask_names()]. Optionally
+#' fills selected entries from a user-supplied named vector `mask`.
+#'
+#' The mask is intended for downstream functions (e.g., `loglik_math`) that
+#' expect parameters in a fixed order and with standard names:
+#' `mu1..mup`, `sigltil1..sigltilp`, `sigrtil1..sigrtilp`,
+#' `o_par1..o_par_q` (where `q = (p^2 - p)/2`), followed by `ctil` and `pd`.
+#'
+#' @param mask Named numeric vector (default `NULL`).
+#'   Names must be a subset of those produced by `make_mask_names(p)`.
+#'   Values are inserted into the corresponding positions; all other entries
+#'   remain `NA_real_`.
+#' @param p Positive integer scalar giving the number of environmental
+#'   variables (i.e., `dim(env_dat)[3]`). Must be `>= 1`.
+#'
+#' @returns A named numeric vector of length `numparms(p)` with names in
+#'   canonical order (`mu*`, `sigltil*`, `sigrtil*`, optional `o_par*`,
+#'   `ctil`, `pd`). Entries are initialized to `NA_real_` except for those
+#'   provided in `mask`.
+#'
+#' @examples
+#' # Empty mask for p = 2 (all NA values)
+#' create_mask(p = 2)
+#'
+#' # Partially filled mask; unspecified entries remain NA
+#' create_mask(mask = c(mu1 = 11, sigltil1 = Inf, pd = 1, ctil = -2), p = 2)
+#'
+#' # p = 1 has no o_par entries
+#' create_mask(mask = c(mu1 = 7, pd = 0.5), p = 1)
+#'
+#' @seealso [make_mask_names()], [numparms()]
+#' @export
+
+create_mask <- function(mask = NULL, p = 1) {
+  checkmate::assert_count(p, positive = TRUE)
+  out <- make_mask_names(p)  # canonical names + NA_real_
+  
+  if (is.null(mask)) return(out)
+  
+  checkmate::assert_numeric(mask, any.missing = FALSE, names = "named")
+  bad <- setdiff(names(mask), names(out))
+  if (length(bad) > 0) {
+    stop("Unexpected parameter name(s): ", paste(bad, collapse = ", "),
+         ". Allowed names are: ", paste(names(out), collapse = ", "), ".")
+  }
+  
+  out[names(mask)] <- mask
+  out
+}
+
+===== FILE: R/create_param_vector_masked.R =====
+#' Create a complete parameter vector with canonical names (no NAs allowed)
+#'
+#' Builds the full parameter vector for `loglik_math` using canonical names from
+#' `make_mask_names(p)` via `create_mask(mask = mask_vector, p)`. The output
+#' **always contains all canonical names** (length = `numparms(p)`). `mask_vector`
+#' is applied first (optional), then `param_vector` overrides (required).
+#' The final vector must have **no NA values**; if any entry remains `NA`, the
+#' function throws an error listing which names are missing.
+#'
+#' @param param_vector Namcreate_param_vector_maskeded numeric vector (**required**). Names must be a subset
+#'   of the canonical names returned by `create_mask(mask = NULL, p)`. Values in
+#'   `param_vector` override those set by `mask_vector`.
+#' @param mask_vector Named numeric vector (optional). Names must be canonical and
+#'   are applied before `param_vector`.
+#' @param p Positive count: number of environmental variables. Determines canonical
+#'   names and total length via `make_mask_names(p)` / `numparms(p)`.
+#'
+#' @return A named numeric vector of length `numparms(p)` with **no NA** entries and
+#'   canonical names in the documented order.
+#'
+#' @details
+#' Canonical names follow `loglik_math` conventions:
+#' - `mu1 .. mup`
+#' - `sigltil1 .. sigltilp`
+#' - `sigrtil1 .. sigrtilp`
+#' - `ctil`, `pd`
+#' - `o_par1 .. o_parq` where `q = (p^2 - p) / 2`
+#'
+#' `create_mask(mask = mask_vector, p)` returns the full skeleton (all `NA_real_`
+#' initially), optionally overlaying `mask_vector`. This function overlays
+#' `param_vector` and ensures **all entries are filled** (no `NA`s remain).
+#'
+#' @seealso [make_mask_names()], [create_mask()], and `loglik_math` (Details).
+#'
+#' @examples
+#' ## --- p = 1 ---
+#' p1 <- 1
+#' # Canonical names typically: mu1, sigltil1, sigrtil1, ctil, pd
+#' pv1   <- c(sigltil1 = 1.0, sigrtil1 = 2.0, ctil = 0.2)  # fills remaining slots
+#' mask1 <- c(mu1 = -1, pd = 0.5)
+#' out1  <- create_param_vector_masked(param_vector = pv1, mask_vector = mask1, p = p1)
+#'
+#' ## --- p = 2 (includes o_par1) ---
+#' p2 <- 2
+#' pv2   <- c(sigltil1 = 1.0, sigltil2 = 1.1, sigrtil1 = 2.0, sigrtil2 = 2.2,
+#'            ctil = 0.3, o_par1 = 0.0)
+#' mask2 <- c(mu1 = 0.1, mu2 = 0.2, pd = 0.05)
+#' out2  <- create_param_vector_masked(param_vector = pv2, mask_vector = mask2, p = p2)
+#'
+#' ## --- p = 3 (includes o_par1..3) ---
+#' p3 <- 3
+#' pv3   <- c(sigltil1 = 1.0, sigltil2 = 1.1, sigltil3 = 1.2,
+#'            sigrtil1 = 2.0, sigrtil2 = 2.1, sigrtil3 = 2.2,
+#'            ctil = 0.4, o_par1 = -0.2, o_par2 = 0.0, o_par3 = 0.15)
+#' mask3 <- c(mu1 = 0.1, mu2 = 0.2, mu3 = 0.3, pd = 0.01)
+#' out3  <- create_param_vector_masked(param_vector = pv3, mask_vector = mask3, p = p3)
+#' @export
+
+create_param_vector_masked <- function(param_vector, mask_vector = NULL, p) {
+  checkmate::assert_count(p, positive = TRUE)
+  
+  # Build full canonical skeleton (with mask applied first)
+  out <- create_mask(mask = mask_vector, p = p)
+  allowed_names <- names(out)
+  if (is.null(allowed_names)) {
+    stop("`create_mask(mask = NULL, p)` must return a named vector; names are canonical.")
+  }
+  
+  # Validate param_vector (required)
+  if (is.null(param_vector)) {
+    stop("`param_vector` must not be NULL.")
+  }
+  checkmate::assert_numeric(param_vector, any.missing = FALSE, names = "named")
+  bad_pv <- setdiff(names(param_vector), allowed_names)
+  if (length(bad_pv) > 0) {
+    stop("Unexpected name(s) in `param_vector`: ", paste(bad_pv, collapse = ", "),
+         ". Allowed: ", paste(allowed_names, collapse = ", "), ".")
+  }
+  
+  # Validate mask_vector when present and enforce disjointness
+  if (!is.null(mask_vector)) {
+    checkmate::assert_numeric(mask_vector, any.missing = FALSE, names = "named")
+    bad_mask <- setdiff(names(mask_vector), allowed_names)
+    if (length(bad_mask) > 0) {
+      stop("Unexpected name(s) in `mask_vector`: ", paste(bad_mask, collapse = ", "),
+           ". Allowed: ", paste(allowed_names, collapse = ", "), ".")
+    }
+    overlap <- intersect(names(param_vector), names(mask_vector))
+    if (length(overlap) > 0) {
+      stop(
+        "`param_vector` and `mask_vector` must be complementary (disjoint). ",
+        "Overlapping names: ", paste(overlap, collapse = ", "), "."
+      )
+    }
+  }
+  
+  # Overlay param_vector (no overlaps with mask_vector at this point)
+  out[names(param_vector)] <- param_vector
+  
+  # Final check: ensure no NA remains
+  if (anyNA(out)) {
+    missing_names <- names(out)[is.na(out)]
+    stop(
+      "The final parameter vector contains NA values for: ",
+      paste(missing_names, collapse = ", "),
+      ". Provide values via `mask_vector` and/or `param_vector` so all positions are filled."
+    )
+  }
+  
+  out
+}
+
+===== FILE: R/env_data_array.R =====
+
+#' envDataArray
+#' Get an array of environmental data from presence-absence points.
+#' @param occ Occurrence data frame. Should contain longitude and latitude
+#' columns, and names: "name", "longitude", "latitude", "presence".
+#' @param env_data List of environmental variables time series stack.
+#'
+#' @return A 3D array of M points x N time steps x P environmental variables.
+#'         Always returns a 3D array (P = length(env_data)).
+#'         The first dimension (rows) is returned without dimnames.
+#' @export
+#'
+#' @examples
+#' occ <- mus_virtualis[1:5, ]
+#' bio1_ts <- terra::unwrap(cmcc_cm_bio1)
+#' bio12_ts <- terra::unwrap(cmcc_cm_bio12)
+#' env_data <- list(bio1 = bio1_ts)
+#' env_data_array(env_data, occ)
+env_data_array <- function(env_data, occ = NULL) {
+  checkmate::assert_list(env_data, any.missing = FALSE, null.ok = FALSE, min.len = 1)
+  checkmate::assert_data_frame(occ, any.missing = FALSE, null.ok = TRUE)
+  
+  if (!is.null(occ)) {
+    # Check occ names
+    checkmate::assert_names(
+      names(occ),
+      must.include = c("name", "longitude", "latitude", "presence")
+    )
+    pts <- terra::vect(occ, geom = c("longitude", "latitude"))
+    
+    if (length(env_data) == 1) {
+      # Extract M x N matrix, then expand to M x N x 1
+      env_data_array <- terra::extract(x = env_data[[1]], y = pts, cell = FALSE, ID = FALSE)
+      env_data_array <- as.matrix(env_data_array)
+      env_data_array <- array(env_data_array,
+                              dim = c(nrow(env_data_array), ncol(env_data_array), 1))
+      # Do NOT label first dimension
+      dimnames(env_data_array) <- list(
+        NULL,
+        time = colnames(terra::as.data.frame(env_data[[1]])),
+        var  = names(env_data)
+      )
+    } else {
+      # List of M x N matrices per variable
+      env_data_array <- Map(f = \(x) {
+        terra::extract(x, pts, cell = FALSE, ID = FALSE)
+      }, env_data)
+      # Name columns as var_k (keeps your style)
+      env_data_array <- Map(f = \(x) {
+        stats::setNames(x, paste0(names(x)[[1]], "_", seq_len(ncol(x))))
+      }, env_data_array)
+      # Convert each to matrix
+      env_data_array <- Map(f = as.matrix, env_data_array)
+      # Combine: simplify2array typically yields N x M x P, so transpose each first
+      env_data_array <- Map(f = t, env_data_array)  # now N x M matrices
+      env_data_array <- simplify2array(env_data_array)  # N x M x P
+      # Permute to M x N x P
+      env_data_array <- aperm(env_data_array, c(2, 1, 3))
+      # Dimnames (no labels on first dimension)
+      first_df <- terra::as.data.frame(env_data[[1]])
+      dimnames(env_data_array) <- list(
+        NULL,
+        time = colnames(first_df),
+        var  = names(env_data)
+      )
+    }
+  } else {
+    if (length(env_data) == 1) {
+      # Full raster to data.frame (cells x layers), then to 3D with P=1
+      env_data_array <- terra::as.data.frame(env_data[[1]])
+      env_data_array <- as.matrix(env_data_array)            # C x N
+      env_data_array <- array(env_data_array,
+                              dim = c(nrow(env_data_array), ncol(env_data_array), 1))
+      # Do NOT label first dimension
+      dimnames(env_data_array) <- list(
+        NULL,
+        time = colnames(terra::as.data.frame(env_data[[1]])),
+        var  = names(env_data)
+      )
+    } else {
+      # Map over variables: each becomes matrix C x N
+      env_data_array <- Map(f = \(x) {
+        as.matrix(terra::as.data.frame(x))
+      }, env_data)
+      env_data_array <- Map(f = \(x) {
+        stats::setNames(x, paste0(names(x)[[1]], "_", seq_len(ncol(x))))
+      }, env_data_array)
+      # Transpose each to N x C so simplify2array gives N x C x P
+      env_data_array <- Map(f = t, env_data_array)
+      env_data_array <- simplify2array(env_data_array)  # N x C x P
+      # Permute to C x N x P
+      env_data_array <- aperm(env_data_array, c(2, 1, 3))
+      # Dimnames (no labels on first dimension)
+      first_df <- terra::as.data.frame(env_data[[1]])
+      dimnames(env_data_array) <- list(
+        NULL,
+        time = colnames(first_df),
+        var  = names(env_data)
+      )
+    }
+  }
+  
+  env_data_array
+}
+
+===== FILE: R/envdat_ex.R =====
+#' @title Environmental array
+#' @description An array of a time series of 30 years of bio1 and bio12
+#' bioclimatic variables
+#' @format An array with with dimensions 2,39 and 2000:
+#' @details The dimension 2 corresponds to the bioclimatic variables. Dimension 
+#' 39 corresponds to each year of the time series. And dimension 2000 corresponds 
+#' to the data points.
+"envdat_ex"
+
+===== FILE: R/envdat_new_ex.R =====
+#' @title Environmental array
+#' @description An array of a time series of 30 years of bio1 and bio12
+#' bioclimatic variables
+#' @format An array with with dimensions 2000, 39 and 2.
+#' @details the dimension 2 correspond to 2000 sites, 39 time series steps
+#' and 2 bioclimatic variables.
+"envdat_new_ex"
+
+===== FILE: R/expit_general.R =====
+#' Generalized expit function
+#'
+#' @param x A real number to ma
+#' @param l_bound Lower bound
+#' @param u_bound Upper bound
+#' @param x0 Middle point
+#'
+#' @returns A re-scaled valued between lower bound and upper bound with
+#' the middle point x0
+#' @export
+#'
+#' @examples
+#' expit_general(3, -pi, pi, 0)
+expit_general <- function(x, l_bound, u_bound, x0) {
+  checkmate::assert_numeric(x)
+  checkmate::assert_numeric(l_bound)
+  checkmate::assert_numeric(u_bound)
+  out <- l_bound + (u_bound - l_bound) / (1 + exp(-(x - x0)))
+  out[x > 100] <- u_bound
+  out[x < -100] <- l_bound
+  out
+}
+
+===== FILE: R/expit.R =====
+#' Functions to take the expit of numerical vectors.
+#' expit exp(x)/(1 + exp(x))
+#'
+#' @param x A numeric value
+#'
+#' @returns A real vector corresponding to the expits of x
+#' @export
+#'
+#' @examples
+#' expit(0)
+#' expit(0.5)
+#' expit(-1)
+expit <- function(x) {
+  checkmate::assert_numeric(x)
+  out <- exp(x) / (1 + exp(x))
+  out[x > 100] <- 1
+  out
+}
+
+
+
+===== FILE: R/get_range_df.R =====
+#' Get range data frame. Creates a unfilled data frame
+#' to store the parameter ranges given a number of environmental variables
+#' @param env_dat An environmental array with dimenssions given by
+#' environmental variables, time series steps and locations.
+#' Should provide an environmental array where the detections are positive
+#' @param quant_vec A vector of quantiles to limit the range of the
+#' parameters given the occurrence in the environmental time series.
+#' Default is set to c(0.1, 0.5, 0.9) to center in the median value
+#' @returns A data.frame with NA three columns, lower bound, center and
+#' upper bound of the range of the parameters.
+get_range_df <- function(env_dat, quant_vec = c(0.1, 0.5, 0.9)) {
+  checkmate::assert_array(env_dat,
+    min.d = 1,
+    null.ok = FALSE,
+    any.missing = FALSE
+  )
+  checkmate::assert_vector(quant_vec, len = 3, strict = TRUE)
+  p <- dim(env_dat)[3]
+  
+  ranges <- data.frame(
+    lower =  NA * numeric(numparms(p)),
+    center = NA * numeric(numparms(p)),
+    upper =  NA * numeric(numparms(p))
+  )
+  q <- (p^2 - p) / 2
+
+  if(q != 0 ){
+    o_inds <- 1:(q)
+    rownames(ranges)[o_inds] <- paste0("o_par", 1:q)
+  }
+  
+  mu_inds <- (1 + q):(q + p)
+  rownames(ranges)[mu_inds] <- paste0("mu", 1:p)
+  sigl_inds <- (1 + q + p):(q + 2 * p)
+  rownames(ranges)[sigl_inds] <- paste0("sigltil", 1:p)
+  sigr_inds <- (1 + q + 2 * p):(q + 3 * p)
+  rownames(ranges)[sigr_inds] <- paste0("sigrtil", 1:p)
+  pd_inds <- (1 + q + 3 * p):(numparms(p) - 1)
+  rownames(ranges)[pd_inds] <- "pd"
+  ctil_inds <- numparms(p)
+  rownames(ranges)[ctil_inds] <- "ctil"
+  
+  
+  # get reasonable ranges of mu, sigltil and sigrtil values
+  for (counter in 1:p) {
+    h <- as.numeric(env_dat[ , , counter])
+
+    # get the mu range
+    ranges[mu_inds[counter], ] <- unname(stats::quantile(h, probs = quant_vec))
+
+    # get mu center
+    mu_center <- ranges[mu_inds[counter], 2]
+
+    # get the sigL range
+    h2 <- sqrt(mean((h[h < mu_center] - mu_center)^2))
+    # the log is because we want these on the math scale
+    ranges[sigl_inds[counter], ] <- log(c(h2 / 2, h2, 2 * h2))
+    # get the sig_r range
+    h2 <- sqrt(mean((h[h > mu_center] - mu_center)^2))
+    # the log is because we want these on the math scale
+    ranges[sigr_inds[counter], ] <- log(c(h2 / 2, h2, 2 * h2))
+  }
+  # O parameters. This does not matter too much because of the main-to-one
+  # nature of the exponential map.
+  if(q != 0 ){
+    ranges[o_inds, 1] <- -pi
+    ranges[o_inds, 2] <- 0
+    ranges[o_inds, 3] <- pi
+  }
+ 
+  # pd parameters
+  ranges[pd_inds, ] <- logit(quant_vec)
+
+  ## ctil range.
+
+  # 1. Evaluate lolik in  central values of all the other parameters
+  # 2. Pick the central ctil to be the opposite of the median of those values
+  # 2.1 For those central parameters half the probabilities of detection
+  # will be < 0.5 and the other half will be > 0.5,
+  # 3. Pick the lower and upper ctil based on quantiles of the distribution
+  
+  
+  if(q != 0 ){
+    o_star <-  build_orthogonal_matrix(ranges[o_inds, 2])
+  } else if(q == 0){
+    o_star <-  build_orthogonal_matrix(entries = NULL)
+  }
+ 
+  mu_star <- ranges[mu_inds, 2]
+  sigl_star <- exp(ranges[sigl_inds, 2])
+  sigr_star <- exp(ranges[sigr_inds, 2])
+  h_star <- like_neg_ltsgr_cpp(env_dat = env_dat,
+                               mu = mu_star,
+                               sigltil = sigl_star,
+                               sigrtil = sigr_star,
+                               o_mat = o_star)
+  
+  ranges[ctil_inds, ] <- -stats::quantile(h_star, rev(quant_vec))
+  if(q != 0 ){
+  ranges <- ranges[c(
+    mu_inds, sigl_inds, sigr_inds,
+    ctil_inds, pd_inds, o_inds
+  ), ]}
+
+  ranges
+}
+
+===== FILE: R/get_start_parms.R =====
+#' get_start_parms. Generates a Latin hypercube design for the parameters
+#' based on the Sobol' low-discrepancy sequence.
+#' Given a set of ranges of environmental variables create a sample
+#' of parameters.
+#'
+#' @param ranges A data frame with ranges to generate the parameter hypercube
+#' of parameters
+#' @param numstarts The number of require samples
+#'
+#' @returns A data frame with columns the parameters and rows the number of sets
+#' of starting parameters
+get_start_parms <- function(ranges, numstarts = 100) {
+  # Check parameters
+  checkmate::assert_data_frame(ranges, any.missing = FALSE, ncols = 3)
+  checkmate::assert_number(numstarts)
+  checkmate::assert_names(names(ranges),
+    must.include = c("lower", "center", "upper")
+  )
+  # Set limits on the parameters
+  lower <- ranges[, 1]
+  names(lower) <- rownames(ranges)
+  center <- ranges[, 2]
+  names(center) <- rownames(ranges)
+  upper <- ranges[, 3]
+  names(upper) <- rownames(ranges)
+
+  # Get the actual start parameters, math scale
+  startparms_math <- pomp::sobol_design(
+    lower = lower,
+    upper = upper,
+    nseq = numstarts - 1
+  )
+  startparms_math <- rbind(startparms_math, center)
+  tibble::as_tibble(startparms_math)
+}
+
+===== FILE: R/like_ltsg.R =====
+#' Compute likelihood for LTSG model
+#'
+#' This function calculates a likelihood-like measure using orthogonal matrices,
+#' environmental data, and diagonal matrices, leveraging parallel computation.
+#'
+#' @name like_ltsg
+#' @title Compute likelihood for LTSG model
+#' @param mu Numeric vector of means (length equal to number of rows in `env_m`)
+#' @param env_m Numeric matrix of environmental data
+#' @param dl_mat Diagonal matrix (as NumericMatrix)
+#' @param drl_mat Diagonal matrix (as NumericMatrix)
+#' @param ortho_m Numeric matrix (orthogonal basis)
+#' @param q Integer, number of rows for reshaping
+#' @param r Integer, number of columns for reshaping.
+#'
+#' @return A numeric vector of length `r` with computed sums.
+#' @examples
+#' mu <- c(1, 2)
+#' ortho_m <- matrix(1:4, nrow = 2)
+#' env_m <- matrix(1:4, nrow = 2)
+#' dl_mat <- diag(2)
+#' drl_mat <- diag(2)
+#' like_ltsg(mu, env_m, dl_mat, drl_mat, ortho_m, q = 1, r = 2)
+#'
+#' @export
+like_ltsg
+
+===== FILE: R/like_neg_ltsgr_cpp.R =====
+#' Long-term stochastic growth rate worker function for the xsdm model, version
+#' using c++ code
+#'
+#' Computes the negative of the long-term stochastic growth rate, plus 
+#' log(lambda_max), for the xsdm model, for each location. This is the fast
+#' version  of a worker function that relies on C++ code. See also the
+#' accompanying R version, which should produce identical results, but slower,
+#' and is included for testing. This c++ version is optimized
+#' using \pkg{RcppParallel}.
+#'
+#' @param env_dat The environmental data array, dimensions
+#' (number of locations) x (time series length) x (number of environmental
+#' variables). Must not contain missing values.
+#' @param mu Vector of optimal environmental values.
+#' Length \code{p=dim(env_dat)[3]}. Unconstrained real numbers.
+#' @param sigltil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries
+#' also allowed.
+#' @param sigrtil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries
+#' also allowed.
+#' @param o_mat An orthogonal matrix, dimensions \code{p} by \code{p}.
+#' @param num_threads Number of threads for parallel computation. Defaults to 
+#' \code{RcppParallel::defaultNumThreads()}.
+#'
+#' @returns A vector of length equal to the number of locations, as described 
+#' above. 
+#' @export
+#' 
+#' @details
+#' Internally, this function:
+#' \enumerate{
+#'   \item Reshapes the environmental data into a matrix.
+#'   \item Computes inverse (diagonal) matrices for asymmetry adjustments.
+#'   \item Calls the C++ function \code{like_ltsg()} for efficient likelihood
+#'   computation.
+#' }
+#' 
+#' @note
+#' Ensure that `env_dat` has no missing values. The parameter vectors 
+#' `mu`, `sigltil`, and `sigrtil` must have length equal to the 
+#' number of environmental variables (`p`). The argument `o_mat` must
+#' be a `p` x `p` orthogonal matrix (i.e., `o_mat %*% o_mat` is 
+#' the identity).
+
+#'
+#' @examples
+#' # Example usage:
+#' o_mat <- matrix(c(-0.4, 0.9, -0.9, -0.4), ncol = 2)
+#' mu <- c(11, 5)
+#' sigltil <- c(1, 1.5)
+#' sigrtil <- c(1.5, 1.4)
+#' env_dat <- array(runif(400 * 30 * 2, min = 4, max = 12), dim = c(400, 30, 2))
+#' like_neg_ltsgr_cpp(env_dat, mu, sigltil, sigrtil, o_mat)
+#' 
+#' 
+#' o_mat = matrix(c(-0.4443546, 0.8958510, -0.8958510, -0.4443546), ncol = 2)
+#' mu = c(11.433373, 5.046939)
+#' sigltil = c(1.036834, 1.556083)
+#' sigrtil = c(1.538972, 1.458738)
+#' like_neg_ltsgr_cpp(envdat_new_ex, mu, sigltil, sigrtil, o_mat)
+like_neg_ltsgr_cpp <- function(env_dat,
+                               mu,
+                               sigltil,
+                               sigrtil,
+                               o_mat,
+                               num_threads = RcppParallel::defaultNumThreads()) {
+  # ---- Assertions ----
+  # checkmate::assert_array(env_dat,
+  #   min.d = 2, any.missing = FALSE,
+  #   null.ok = FALSE
+  # )
+  # checkmate::assert_numeric(mu,
+  #   any.missing = FALSE,
+  #   min.len = 1
+  # )
+  # checkmate::assert_numeric(sigl,
+  #   lower = 0, any.missing = FALSE,
+  #   len = length(mu)
+  # )
+  # checkmate::assert_numeric(sigr,
+  #   lower = 0, any.missing = FALSE,
+  #   len = length(mu)
+  # )
+  # checkmate::assert_matrix(o_mat,
+  #   nrows = length(mu), ncols = length(mu),
+  #   any.missing = FALSE
+  # )
+  # checkmate::assert_number(num_threads, lower = 1)
+
+  # ---- Set threads ----
+  RcppParallel::setThreadOptions(numThreads = num_threads)
+
+  # ---- Dimensions ----
+  n <- dim(env_dat)[1] # number of locations
+  ts_length <- dim(env_dat)[2] # time steps
+  p <- length(mu) # number of environmental variables
+  
+  env_dat <- aperm(env_dat, c(3,2,1))
+
+  # ---- Reshape env_dat ----
+  env_dat_mat <- matrix(env_dat, nrow = p, ncol = ts_length * n)
+
+  # ---- Compute inverse matrices ----
+  if (p == 1) {
+    dl_inv <- matrix(1 / sigltil, 1, 1)
+    dr_inv <- matrix(1 / sigrtil, 1, 1)
+  } else {
+    dl_inv <- diag(1 / sigltil)
+    dr_inv <- diag(1 / sigrtil)
+  }
+  drl_inv <- dr_inv - dl_inv
+
+  # ---- Call C++ core function ----
+  res <- like_ltsg(
+    env_m = env_dat_mat,
+    mu = mu,
+    dl_mat = dl_inv,
+    drl_mat = drl_inv,
+    ortho_m = t(o_mat),
+    q = ts_length,
+    r = n
+  )
+
+  # ---- Reset threads ----
+  RcppParallel::setThreadOptions(numThreads = RcppParallel::defaultNumThreads())
+
+  res
+}
+
+===== FILE: R/like_neg_ltsgr_r.R =====
+#' Long-term stochastic growth rate worker function for the xsdm model, R version
+#' 
+#' Computes the negative of the long-term stochastic growth rate, plus 
+#' log(lambda_max), for the xsdm model, for each location. This is the R version 
+#' of a worker function, see also the accompanying C version, which should
+#' produce identical results but faster.
+#'
+#' @param env_dat The environmental data array, dimensions
+#' (number of locations) x (time series length) x (number of environmental
+#' variables). Must not contain missing values.
+#' @param mu Vector of optimal environmental values. Length \code{p=dim(env_dat)[3]}. 
+#' Unconstrained real numbers.
+#' @param sigltil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param sigrtil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param o_mat An orthogonal matrix, dimensions \code{p} by \code{p}.
+#'
+#' @returns A vector of length equal to the number of locations, as described 
+#' above. 
+#'
+#' @details Being an internal function, there is no error checking. Note that
+#' env_dat must be a 3d array (not a matrix or a vector) even if one of its 
+#' dimensions is 1. And \code{o_mat} must be a matrix even when \code{p} is 1 
+#' (in that case it's a 1 x 1 matrix, but not a scalar).
+#' 
+#' @examples
+#' o_mat = matrix(c(-0.4443546, 0.8958510, -0.8958510, -0.4443546), ncol = 2)
+#' mu = c(11.433373, 5.046939)
+#' sigltil = c(1.036834, 1.556083)
+#' sigrtil = c(1.538972, 1.458738)
+#' if (requireNamespace("xsdmMle", quietly = TRUE)) {
+#'   xsdmMle:::like_neg_ltsgr_r(envdat_new_ex, mu, sigltil, sigrtil, o_mat)
+#' } 
+like_neg_ltsgr_r = function(env_dat,
+                            mu,
+                            sigltil,
+                            sigrtil,
+                            o_mat)
+{
+  #get various dimensions for convenience
+  n = dim(env_dat)[1] #number of locations
+  tslen = dim(env_dat)[2] #time series length
+  p = length(mu) #number of env vars
+  
+  #subtract mu and apply o_mat to get to u
+  envdat_mat = matrix(aperm(env_dat, c(3,2,1)), nrow = p, ncol = tslen*n)
+  u = t(o_mat) %*% (envdat_mat - matrix(mu, p, tslen*n))
+
+  #apply the asymmetries
+  if (p==1)
+  {
+    DLinv = matrix(1/sigltil,1,1)
+    DRinv = matrix(1/sigrtil,1,1)
+  } else {
+    DLinv = diag(1/sigltil)
+    DRinv = diag(1/sigrtil)
+  }
+  uasymsq = (DLinv %*% u + (DRinv - DLinv) %*% matrix(pmax(0,u), p, tslen*n))^2
+  
+  #compute the negative of the long-term stochastic growth rate, plus 
+  #log(lambda_max), in each location and return
+  res = matrix(apply(FUN = sum, X = uasymsq, MARGIN=2), tslen, n)
+  res = 0.5*apply(FUN = mean,   X = res, MARGIN = 2)
+  
+  return(res)
+}
+
+===== FILE: R/log1mexp.R =====
+#' Compute log(1 ± exp(-a)) Accurately and Efficiently
+#'
+#' This function computes \eqn{\log(1 - \exp(-a))} or \eqn{\log(1 + \exp(x))} in
+#' a numerically stable way, avoiding catastrophic cancellation for small or
+#' large values of \code{a}.
+#' The implementation is adapted from the \pkg{copula} package.
+#'
+#' @param a \code{numeric} vector of non-negative values. NA values are allowed
+#'  and preserved.
+#' @param cutoff \code{numeric scalar}, positive threshold used to decide which
+#' formula to apply. The default \code{log(2)} is near-optimal for numerical
+#' stability, but any value in [0.5, 1] works well.
+#'
+#' @return A numeric vector of the same length as \code{a}, where each element
+#' is:
+#' \itemize{
+#'   \item \eqn{\log(1 - \exp(-a))} for positive \code{a}, computed accurately.
+#'   \item Preserves \code{NA} values from input.
+#' }
+#'
+#' @details
+#' Direct computation of \eqn{\log(1 - \exp(-a))} can suffer from floating-point
+#'  errors when \code{a} is small or large. This function switches between:
+#' \itemize{
+#'   \item \code{log(-expm1(-a))} when \code{a <= cutoff}, for better precision
+#'    in small \code{a}.
+#'   \item \code{log1p(-exp(-a))} when \code{a > cutoff}, for better precision
+#'    in large \code{a}.
+#' }
+#'
+#' @note
+#' If any \code{a < 0}, a warning is issued since the formula assumes
+#' \code{a >= 0}.
+#'
+#' @examples
+#' # Compare different approaches for a range of values
+#' a <- 2^seq(-58, 10, length = 256)
+#' f_expr <- expression(
+#'   log(1 - exp(-a)),
+#'   log(-expm1(-a)),
+#'   log1p(-exp(-a)),
+#'   log1mexp(a)
+#' )
+#' names(f_expr) <- c("Direct", "expm1", "log1p", "Stable")
+#' fa <- do.call(cbind, as.list(f_expr))
+#' head(fa) # expm1() works well for small a
+#' tail(fa) # log1p() works well for large a
+#'
+#' @seealso \code{\link{log1p}}, \code{\link{expm1}}
+#' @export
+log1mexp <- function(a, cutoff = log(2)) {
+  if (has_na <- any(ina <- is.na(a))) {
+    y <- a
+    a <- a[ok <- !ina]
+  }
+  if (any(a < 0)) {
+    warning("'a' >= 0 needed")
+  }
+  tst <- a <= cutoff
+  r <- a
+  r[tst] <- log(-expm1(-a[tst]))
+  r[!tst] <- log1p(-exp(-a[!tst]))
+  if (has_na) {
+    y[ok] <- r
+    y
+  } else {
+    r
+  }
+}
+
+===== FILE: R/log1pexp.R =====
+#' Compute log(1 ± exp(-a)) Accurately and Efficiently
+#'
+#' This function computes either \eqn{\log(1 - \exp(-a))} or
+#' \eqn{\log(1 + \exp(x))} in a numerically stable way, avoiding catastrophic
+#' cancellation for extreme values. The implementation is adapted from Martin
+#' Mächler's original function in the \pkg{copula} package.
+#'
+#' @param x Numeric vector of input values.
+#' @param c0,c1,c2 Numeric scalars used as cutoffs for switching between
+#' formulas for optimal numerical stability. Defaults are chosen for best
+#' precision.
+#'
+#' @return A numeric vector of the same length as \code{x}, where each element
+#' is:
+#' \itemize{
+#'   \item \eqn{\log(1 - \exp(-a))} computed accurately for positive \code{a}.
+#'   \item \eqn{\log(1 + \exp(x))} computed accurately for any \code{x}.
+#' }
+#'
+#' @export
+#'
+#' @details
+#' Direct computation of these expressions can suffer from floating-point errors
+#' when arguments are very small or very large. This function switches between
+#' stable formulas:
+#' \itemize{
+#'   \item \code{log(-expm1(-a))} for small \code{a}.
+#'   \item \code{log1p(-exp(-a))} for large \code{a}.
+#'   \item \code{log1p(exp(x))} for \eqn{\log(1 + \exp(x))}.
+#' }
+#'
+#' @note
+#' For \eqn{\log(1 - \exp(-a))}, \code{a} should be non-negative. A warning is
+#' issued if \code{a < 0}.
+#'
+#' @examples
+#' # Compare log1p(exp(x)) with stable implementation
+#' x <- seq(700, 720, by = 2)
+#' cbind(x, log1p(exp(x)), log1pexp(x))
+#'
+#' @seealso \code{\link{log1p}}, \code{\link{expm1}}
+
+log1pexp <- function(x, c0 = -37, c1 = 18, c2 = 33.3) {
+  if (has_na <- any(ina <- is.na(x))) {
+    y <- x
+    x <- x[ok <- !ina]
+  }
+  r <- exp(x)
+  if (any(i <- c0 < x & (i1 <- x <= c1))) {
+    r[i] <- log1p(r[i])
+  }
+  if (any(i <- !i1 & (i2 <- x <= c2))) {
+    r[i] <- x[i] + 1 / r[i]
+  }
+  if (any(i3 <- !i2)) {
+    r[i3] <- x[i3]
+  }
+  if (has_na) {
+    y[ok] <- r
+    y
+  } else {
+    r
+  }
+}
+
+===== FILE: R/logit.R =====
+#' Logit function. Inverse of the expit function.
+#'
+#' @param x A numeric value to scale from 0 to 1 to -inf to inf
+#'
+#' @returns A numeric
+#' @export
+#'
+#' @examples
+#' logit(0.5)
+logit <- function(x) {
+  no <- (x < 0) | (x > 1)
+  out <- numeric(length(x))
+  out[no] <- NaN
+  out[!no] <- log(x[!no] / (1 - x[!no]))
+  dim(out) <- dim(x)
+  out
+}
+
+===== FILE: R/loglik_bio.R =====
+#' Log-likelihood function for the xsdm model, parameters on the biological
+#' scale.
+#' 
+#' Computes the log-likelihood for the xsdm model given environmental data, a 
+#' vector of occurrences and pseudo-absences, and model parameters on the 
+#' biological scale.
+#' 
+#' @param env_dat The environmental data array, dimensions
+#' (number of locations) x (time series length) x (number of environmental
+#' variables). Must not contain missing values.
+#' @param occ Presence/pseudo-absence binary vector. Same length as dimension 1 of
+#' \code{env_dat}.
+#' @param mu Vector of optimal environmental values. Length \code{p=dim(env_dat)[3]}. 
+#' Unconstrained real numbers.
+#' @param sigltil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param sigrtil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param o_mat An orthogonal matrix, dimensions \code{p} by \code{p}.
+#' @param ctil Scalar. Relates to the center of the detection-link function.
+#' @param pd Maximum probability of detection of the species. Parameter between 
+#' 0 and 1.
+#' @param return_prob Logical (default FALSE). Flag to return likelihood instead 
+#' of log-likelihood.
+#' @param sum_log_p Logical (default TRUE). If FALSE, returns the individual 
+#' log-likelihoods (or likelihoods, if \code{return_prob} is TRUE) associated with the
+#' individual locations, instead of their sum (product, if \code{return_prob} is TRUE).
+#' @param num_threads Number of threads for parallel computation. Defaults to 
+#' \code{RcppParallel::defaultNumThreads()}.
+#'
+#' @returns A single value, the log-likelihood (or the likelihood, if \code{return_prob}
+#' is TRUE); or a vector of location specific values of \code{sum_log_p} is FALSE.
+#' @export
+#'
+#' @examples
+#' o_mat <- param_list_example$o_mat
+#' mu <- param_list_example$mu
+#' sigltil <- param_list_example$sigltil
+#' sigrtil <- param_list_example$sigrtil
+#' pd <- param_list_example$pd
+#' ctil <- param_list_example$ctil
+#' env_dat <- envdat_new_ex
+#' occ <- occExample
+#'
+#' ll <- loglik_bio(
+#'   env_dat,
+#'   occ,
+#'   mu = mu,
+#'   sigltil = sigltil,
+#'   sigrtil = sigrtil,
+#'   ctil = ctil,
+#'   pd = pd,
+#'   o_mat = o_mat
+#' )
+#' ll
+loglik_bio <- function(env_dat,
+                       occ,
+                       mu,
+                       sigltil, 
+                       sigrtil,
+                       ctil,
+                       pd,
+                       o_mat,
+                       num_threads = RcppParallel::defaultNumThreads(),
+                       sum_log_p = TRUE,
+                       return_prob = FALSE) {
+  # Validate inputs for modeling function --------------------------------------
+  # occ: must be either a logical vector (TRUE/FALSE) with no NAs or a numeric
+  # or integer  vector containing only 0 and 1 with no NA
+
+  #   Using a disjunctive assert so either condition is acceptable
+  checkmate::assert(
+    checkmate::check_logical(occ, any.missing = FALSE),
+    checkmate::check_integerish(occ, lower = 0, upper = 1, any.missing = FALSE),
+    .var.name = "occ"
+  )
+
+  # env_dat: must be an array with at least 2 dimensions. We consider:
+  # locations x time for one environmental variable and
+  # location x time x environmental variable 2d and upper dimensions
+
+  # This prevents passing a vector or 1D array by mistake.
+  checkmate::assert_array(env_dat, min.d = 2)
+
+  # mu: numeric vector (length >= 1) with no missing values.
+  checkmate::assert_numeric(mu, any.missing = FALSE, min.len = 1)
+
+  # sigl: numeric vector (length >= 1) with no missing values. Left side scale
+  # of asymmetrical long term stochastic growht function)
+  checkmate::assert_numeric(sigltil, any.missing = FALSE, min.len = 1)
+
+  # sigl: numeric vector (length >= 1) with no missing values. Right side scale
+  # of asymmetrical long term stochastic growht function)
+  checkmate::assert_numeric(sigrtil, any.missing = FALSE, min.len = 1)
+
+  # ctil: single numeric scalar (len == 1) with no missing values. Threshold
+  # parameter; enforcing scalar avoids vector to be automatically repeated
+  # (recycled) to match the length of longer vectors in operations
+  # without warning
+  checkmate::assert_numeric(ctil, any.missing = FALSE, len = 1)
+
+  # pd: single numeric scalar (len == 1) with no missing values. Penalty
+  # in the probability of detection; enforcing scalar (see above ctil).
+  checkmate::assert_numeric(pd, any.missing = FALSE, len = 1)
+
+  # o_mat: numeric matrix with at least 1 row and 1 column and no NAs.
+  # Observation/occurrence matrix; dimensions must be valid and no missing.
+  checkmate::assert_matrix(
+    o_mat,
+    min.rows = 1, min.cols = 1, any.missing = FALSE
+  )
+
+
+  # establish the desired number of threads to use. Is set as defaultNumThreads
+  RcppParallel::setThreadOptions(numThreads = num_threads)
+
+  # get the probability of detection for each location
+  log_p <- log_prob_detect(
+    env_dat = env_dat,
+    mu = mu,
+    sigltil = sigltil,
+    sigrtil = sigrtil,
+    ctil = ctil,
+    pd = pd,
+    o_mat = o_mat,
+    return_prob = FALSE
+  )
+  
+  # If sum_log_p is TRUE, the user wants the location-specific log-likelihoods
+  # to be summed, otherwise they want them separately as a vector.
+  if (sum_log_p) {
+    res <- sum(occ * log_p + (1 - occ) * log1mexp(-log_p))
+  } else {
+    res <- occ * log_p + (1 - occ) * log1mexp(-log_p)
+  }
+ 
+
+  # If return_prob is TRUE the user wants linear-scale instead of log-scale
+  # likelihoods.
+  if (return_prob == TRUE) {
+    res <- exp(res)
+  }
+
+  # Return to the earlier number-of-threads settings
+  RcppParallel::setThreadOptions(numThreads = RcppParallel::defaultNumThreads())
+
+  # Return result
+  res
+}
+
+===== FILE: R/loglik_math_old.R =====
+#' log likelihood orthogonal
+#'
+#' @param param_vector A vector with parameters to test in a log-likelihood
+#' function of the species distribution model.
+#' @param env_dat An array with environmental data, includes the time series
+#' in each location for each environmental variable
+#' @param occ A presence absence vector
+#' @param opt An optional vector to mute a specific parameter to evaluate. It is
+#' further used to profile the optimization
+#' @param num_threads The number of threads to run the main function
+#' @param negative Logical. If true returns the negative of the log-likelihood
+#' function. Flag should be set when optimize.
+#'
+#' @returns A value with the log of the likelihood for a given set of
+#' parameters, environmental variables and presence-absences occurrences.
+#' @export
+#'
+#' @examples
+#' env_dat <- envdat_new_ex
+#' occ <- occExample
+#' param_vector <- param_table_example[5, ]
+#' loglik_math(param_vector, env_dat, occ)
+#' 
+#' 
+#'
+#' opt_a <- c(
+#'   mu1 = NA_real_,
+#'   mu2 = 0,
+#'   sigl1 = NA_real_,
+#'   sigl2 = NA_real_,
+#'   sigr1 = NA_real_,
+#'   sigr2 = NA_real_,
+#'   ctil = NA_real_,
+#'   pd = NA_real_,
+#'   opar_1 = NA_real_
+#' )
+#' loglik_math_old(param_vector, env_dat, occ, opt = opt_a)
+loglik_math_old <- function(param_vector,
+                        env_dat,
+                        occ,
+                        opt = NULL,
+                        num_threads = RcppParallel::defaultNumThreads(),
+                        negative = TRUE) {
+  # Set the desired number of threads for RcppParallel operations
+  RcppParallel::setThreadOptions(numThreads = num_threads)
+
+  # Validate inputs for modeling function --------------------------------------
+  # occ: must be either a logical vector (TRUE/FALSE) with no NAs or a numeric
+  # or integer  vector containing only 0 and 1 with no NA
+
+  # Using a disjunctive assert so either condition is acceptable
+  checkmate::assert(
+    checkmate::check_logical(occ, any.missing = FALSE),
+    checkmate::check_integerish(occ, lower = 0, upper = 1, any.missing = FALSE),
+    .var.name = "occ"
+  )
+
+  # env_dat: must be an array with at least 2 dimensions. We consider:
+  # locations x time for one environmental variable and
+  # location x time x environmental variable 2d and upper dimensions
+  # This prevents passing a vector or 1D array by mistake.
+  checkmate::assert_array(env_dat, min.d = 2)
+
+  # param_vector: numeric vector (length >= 1) with no missing values.
+  param_vector <- unlist(param_vector)
+  checkmate::assert_vector(param_vector, any.missing = FALSE, min.len = 5)
+
+  # Check fix values in param_vector
+  if (is.null(opt)) {
+    opt <- rep(NA, length(param_vector))
+  }
+
+  # Check if any of opt is not NA-----------------------------------------------
+  if (any(!vapply(opt, is.na, logical(1)))) {
+    i <- !vapply(opt, is.na, logical(1))
+    param_vector[i] <- opt[i]
+  }
+
+  #param_vector <- tibble::as_tibble_row(as.list(param_vector))
+
+  # Prepare parameters from math scale to biological scale----------------------
+  param_list <- math_to_bio(param_vector)
+ 
+
+  # Now validate biological parameters (mu, sigltil, sigrtil, ctil, pd)---------------
+  checkmate::assert_numeric(param_list$mu, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$sigltil, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$sigrtil, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$ctil, any.missing = FALSE, len = 1)
+  checkmate::assert_numeric(param_list$pd, any.missing = FALSE, len = 1)
+
+  # Function that create loglik_bio ad-hoc function to evaluate passing
+  # arguments using do.call
+  f <- function(env, occ) {
+    function(mu, sigltil, sigrtil, ctil, pd, o_mat) {
+      loglik_bio(env, occ, mu, sigltil, sigrtil, ctil, pd, o_mat)
+    }
+  }
+  # Create function to pass param_list arguments by-passing env, occ outside
+  # the list
+  f_par <- f(env_dat, occ)
+  res <- suppressWarnings(do.call(f_par, args = param_list))
+
+  RcppParallel::setThreadOptions(numThreads = RcppParallel::defaultNumThreads())
+
+  # Flag to return negative or positive values. We invert the function
+  # (i. e. returns negative) when want to maximize. Maximize is the standard
+  # behavior of ucminf optimizer. We use in this package
+  ifelse(!negative, res, -res)
+}
+
+===== FILE: R/loglik_math.R =====
+#' Log-likelihood function for the xsdm model, parameters on the math scale.
+#' 
+#' Computes the log-likelihood for the xsdm model given environmental data, a 
+#' vector of occurrences and pseudo-absences, and model parameters on the 
+#' math scale. This is the function that one optimizes to fit xsdm with data.
+#' 
+#' @param param_vector A vector of math-scale parameters. This is an unconstrained 
+#' numeric vector of required length which depends on the arguments \code{env_dat}
+#' and \code{mask}. Combines with the values stored in \code{mask} and then maps
+#' to biological-scale parameters via a certain transformation. See Details.
+#' Must not contain missing values.
+#' @param env_dat The environmental data array, dimensions
+#' (number of locations) x (time series length) x (number of environmental
+#' variables). Must not contain missing values.
+#' @param occ Presence/pseudo-absence binary vector. Same length as dimension 1 of
+#' \code{env_dat}.
+#' @param mask_vector Either NULL or a named numeric vector Names must be as specified in Details, in the precise order 
+#' specified there. The NULL case means all parameters are in param_vector. 
+#' Non-null means non-NA parameters in \code{mask_vector} are used and NA parameters 
+#' in \code{mask} are filled in with the entries of \code{param_vector}, in order. 
+#' So, in particular, the length of \code{param_vector} must equal the number of 
+#' NA entries of \code{mask_vector}. The most common case for most applications will be 
+#' \code{mask_vector=NULL}. Entries of \code{mask_vector} are interpreted on the math scale.
+#' @param negative Logical. If TRUE returns the negative of the log-likelihood
+#' instead of the log-likelihood itself. Facilitates optimization with some 
+#' optimizers.
+#' @param num_threads Number of threads for parallel computation. Defaults to 
+#' \code{RcppParallel::defaultNumThreads()}.
+#' 
+#' @returns A single value, the log-likelihood (or the negative log-likelihood, 
+#' if \code{negative} is TRUE).
+#' @export
+#'
+#' @details
+#' Optimizing the likelihood, profiling, and the consideration of boundary models
+#' requires conventions for transforming parameters from unconstrained spaces to
+#' the constrained space of possible parameters which can be accepted by 
+#' \code{loglik_bio}. This function and \code{math_to_biol} implement those
+#' conventions. Typically \code{loglik_math} is the function one optimizes 
+#' numerically in order to fit xsdm or a boundary model with data, or to profile
+#' a fitted model. For what follows, denote \code{dim(env_dat)[3]} by \code{p}.
+#' 
+#' We start by explaining the case \code{mask_vector=NULL}, for which all model 
+#' parameters are in \code{param_vector}. The parameters of \code{param_vector}
+#' are assumed to appear in the following order:
+#' \enumerate{
+#' \item Parameters for \code{mu}, of which there are \code{p};
+#' \item Parameters which are \code{exp}-transformed to get the entries of \code{sigltil},
+#' of which there are \code{p};
+#' \item Parameters which are \code{exp}-transformed to get the entries of \code{sigrtil},
+#' of which there are \code{p};
+#' \item Parameters which are inserted via column-major order into the lower-
+#' triangle of a skew-symmetric matrix which is then transformed by the matrix
+#' exponential to get \code{o_mat}, of which there are (p^2-p)/2;
+#' \item The parameter \code{ctil};
+#' \item A parameter which is \code{expit} transformed to get \code{pd}.
+#' } 
+#' Thus, when \code{mask} is \code{NULL}, \code{param_vector} must be an 
+#' unconstrained numeric vector of length \code{3*p+(p^2-p)/2+2} with no missing
+#' values.
+#' 
+#' The argument \code{mask_vector} is used in the event one wants to fix certain 
+#' parameters and optimize over the remaining parameters. This argument must be
+#' a named vector of length equal to \code{3*p+(p^2-p)/2+2} with names of the 
+#' entries being: \code{mu1}, \code{mu2}, \ldots, \code{mup}, \code{sigltil1}, 
+#' \code{sigltil2}, \ldots, \code{sigltilp}, \code{sigrtil1}, \code{sigrtil2}, 
+#' \ldots, \code{sigrtilp}, \code{o_mati} for \code{i} ranging from 1 to 
+#' \code{(p^2-p)/2}, \code{ctil}, and \code{pd}. These names must be used exactly,
+#' and in the given order; this high degree of specificity in the formatting of
+#' arguments may be annoying but is intended to prevent errors which would 
+#' otherwise be hard to spot. See also the function \code{make_mask_names}, which
+#' facilitates the construction of a correctly formatted \code{mask_vector} argument. 
+#' The NA entries of \code{mask_vector} are filled in using the entries of
+#' \code{param_vector}, in order, and then the transformations described above 
+#' (which are implemented by \code{math_to_biol}) are applied to get 
+#' biological-scale parameters which are passed to \code{loglik_bio} to get the 
+#' log likelihood.
+#' 
+#' \code{sigrtil} can be \code{Inf}. This functionality is used to fit boundary 
+#' models. Entries of \code{param_vector} must be finite. 
+#' 
+#' @examples
+#' env_dat <- envdat_new_ex
+#' occ <- occExample
+#' param_vector <- param_table_example[5, ]
+#' diff_names <- setdiff(names(param_vector), "mu2")
+#' param_vector <- param_vector[diff_names]
+#' mask_parameters_a <- c(mu2 = 0)
+#' loglik_math(param_vector,
+#'  env_dat,
+#'   occ, 
+#'   mask_parameters_a)
+loglik_math <- function(param_vector,
+                        env_dat,
+                        occ,
+                        mask_vector = NULL,
+                        num_threads = RcppParallel::defaultNumThreads(),
+                        negative = TRUE) {
+  # Set the desired number of threads for RcppParallel operations
+  RcppParallel::setThreadOptions(numThreads = num_threads)
+  
+  # Validate inputs for modeling function --------------------------------------
+  # occ: must be either a logical vector (TRUE/FALSE) with no NAs or a numeric
+  # or integer  vector containing only 0 and 1 with no NA
+  
+  # Using a disjunctive assert so either condition is acceptable
+  checkmate::assert(
+    checkmate::check_logical(occ, any.missing = FALSE),
+    checkmate::check_integerish(occ, lower = 0, upper = 1, any.missing = FALSE),
+    .var.name = "occ"
+  )
+  
+  # env_dat: must be an array with at least 2 dimensions. We consider:
+  # locations x time for one environmental variable and
+  # location x time x environmental variable 2d and upper dimensions
+  # This prevents passing a vector or 1D array by mistake.
+  checkmate::assert_array(env_dat, min.d = 2)
+  
+  # param_vector: numeric vector (length >= 1) with no missing values.
+  param_vector <- unlist(param_vector)
+  checkmate::assert_vector(param_vector, any.missing = FALSE, min.len = 5)
+  
+  # # Check fix values in param_vector
+  # if (is.null(opt)) {
+  #   opt <- rep(NA, length(param_vector))
+  # }
+  # 
+  # # Check if any of opt is not NA-----------------------------------------------
+  # if (any(!vapply(opt, is.na, logical(1)))) {
+  #   i <- !vapply(opt, is.na, logical(1))
+  #   param_vector[i] <- opt[i]
+  # }
+  # 
+  #param_vector <- tibble::as_tibble_row(as.list(param_vector))
+  
+  p <- dim(env_dat)[3]
+  param_vector <-  create_param_vector_masked(param_vector, mask_vector, p)  
+  # Prepare parameters from math scale to biological scale----------------------
+  param_list <- math_to_bio(param_vector)
+  
+  # Now validate biological parameters (mu, sigltil, sigrtil, ctil, pd)---------------
+  checkmate::assert_numeric(param_list$mu, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$sigltil, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$sigrtil, any.missing = FALSE, min.len = 1)
+  checkmate::assert_numeric(param_list$ctil, any.missing = FALSE, len = 1)
+  checkmate::assert_numeric(param_list$pd, any.missing = FALSE, len = 1)
+  
+  # Function that create loglik ad-hoc function to evaluate passing
+  # arguments using do.call
+  f <- function(env, occ) {
+    function(mu, sigltil, sigrtil, ctil, pd, o_mat) {
+      loglik_bio(env, occ, mu, sigltil, sigrtil, ctil, pd, o_mat)
+    }
+  }
+  # Create function to pass param_list arguments by-passing env, occ outside
+  # the list
+  f_par <- f(env_dat, occ)
+  res <- suppressWarnings(do.call(f_par, args = param_list))
+  
+  RcppParallel::setThreadOptions(numThreads = RcppParallel::defaultNumThreads())
+  
+  # Flag to return negative or positive values. We invert the function
+  # (i. e. returns negative) when want to maximize. Maximize is the standard
+  # behavior of ucminf optimizer. We use in this package
+  ifelse(!negative, res, -res)
+}
+
+===== FILE: R/log_prob_detect.R =====
+#' Probability of detection of the species in each location
+#'
+#' Computes the probability of detection of the species in each location for the 
+#' xsdm model, given environmental data and model parameters.
+#'
+#' @param env_dat The environmental data array, dimensions
+#' (number of locations) x (time series length) x (number of environmental
+#' variables). Must not contain missing values.
+#' @param mu Vector of optimal environmental values. Length \code{p=dim(env_dat)[3]}. 
+#' Unconstrained real numbers.
+#' @param sigltil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param sigrtil Vector specifying width of the growth-environment function. 
+#' Length \code{p=dim(env_dat)[3]}. Positive real numbers, \code{Inf} entries also allowed.
+#' @param o_mat An orthogonal matrix, dimensions \code{p} by \code{p}.
+#' @param ctil Scalar. Relates to the center of the detection-link function.
+#' @param pd Maximum probability of detection of the species. Parameter between 
+#' 0 and 1.
+#' @param o_mat An orthogonal matrix, dimensions \code{p} by \code{p}.
+#' @param return_prob Logical (default FALSE). Flag to return probabilities of 
+#' detection instead their logs.
+#' @param num_threads Number of threads for parallel computation. Defaults to 
+#' \code{RcppParallel::defaultNumThreads()}.
+#' 
+#' @returns A vector of length equal to the number of locations, containing the
+#' probabilities of detection (or their logs) of the species in each location. 
+#' @export
+#'
+#' @examples
+#' mu <- c(-1, 5.046939)
+#' sigltil <- c(1.036834, 1.556083)
+#' sigrtil <- c(1.538972, 1.458738)
+#' ctil <- -2
+#' pd <- 0.9
+#' o_mat <- matrix(c(-0.4443546, 0.8958510, -0.8958510, -0.4443546), ncol = 2)
+#' M <- log_prob_detect(envdat_new_ex, mu, sigltil, sigrtil, ctil, pd, o_mat)
+log_prob_detect <- function(env_dat,
+                            mu,
+                            sigltil,
+                            sigrtil,
+                            ctil,
+                            pd,
+                            o_mat,
+                            return_prob = FALSE,
+                            num_threads = RcppParallel::defaultNumThreads()) {
+  
+  RcppParallel::setThreadOptions(numThreads = num_threads)
+
+  h <- like_neg_ltsgr_cpp(env_dat = env_dat,
+                     mu = mu,
+                     sigltil = sigltil,
+                     sigrtil = sigrtil,
+                     o_mat =  o_mat)
+  
+  
+  # Get probability of detection
+  logpdetect <- log(pd) - log1pexp(ctil + h)
+  RcppParallel::setThreadOptions(numThreads = RcppParallel::defaultNumThreads())
+  if(return_prob){
+    logpdetect <- exp(logpdetect)
+  } 
+  return(logpdetect)
+}
+
+===== FILE: R/make_canonical.R =====
+#' This is used to calculated horizontal distance
+#' between parameters
+#'
+#' @param parms_bio  A list with parameters to adjust to a canonical form
+#' @returns A list  with parameters in canonical form
+#'
+#' @export
+#'
+#' @examples
+#'
+#' param_table_example[1, ] |>
+#'   math_to_bio() |>
+#'   make_canonical()
+make_canonical <- function(parms_bio) {
+  # extract the components that need to be changed
+  o_mat <- parms_bio$o_mat
+  sigl <- parms_bio$sigl
+  sigr <- parms_bio$sigr
+
+  # first multiply each column of O by 1 or -1 to make the top-most
+  # non-zero entry be positive
+  for (cc in 1:(dim(o_mat)[2])) {
+    h <- o_mat[, cc]
+    firstnzind <- min(which(h != 0))
+    if (h[firstnzind] < 0) {
+      o_mat[, cc] <- -h
+      h <- sigl[cc]
+      # switch the corresponding entries of sigl and sigr to pay the price
+      sigl[cc] <- sigr[cc]
+      sigr[cc] <- h
+    }
+  }
+
+  # now reorder the columns of O using dictionary order, and bring the entries
+  # of sigl and sigr "along for the ride"
+  inds <- do.call(order, as.data.frame(t(o_mat)))
+  o_mat <- o_mat[, inds]
+  sigl <- sigl[inds]
+  sigr <- sigr[inds]
+
+  # reinsert the three altered components and return
+  parms_bio$o_mat <- o_mat
+  parms_bio$sigl <- sigl
+  parms_bio$sigr <- sigr
+  parms_bio
+}
+
+===== FILE: R/make_mask_names.R =====
+#' Function to facilitate the creation of the argument \code{mask} to the function
+#' \code{loglik_math}
+#'
+#' The argument \code{mask} to the function \code{loglik_math} is required to
+#' follow some very specific conventions in order to reduce the risk of errors
+#' coming from mismatched arguments. This function facilitates the creation of
+#' such vectors.
+#'
+#' @param p The number of environmental variables being used, i.e.,
+#' \code{dim(env_dat)[3]} for the \code{env_dat} argument of the \code{loglik_math}
+#' function.
+#'
+#' @returns A named numeric vector full of NAs, with the names generated according
+#' to the conventions in Details of the function \code{loglik_math}. See also Details
+#' below.
+#' @export
+#'
+#' @details
+#' The output has length \code{3*p+(p^2-p)/2+2}. The names of the entries are
+#' \code{mu1}, \code{mu2}, \ldots, \code{mup}, \code{sigltil1}, \code{sigltil2},
+#' \ldots, \code{sigltilp}, \code{sigrtil1}, \code{sigrtil2}, \ldots,
+#' \code{sigrtilp}, \code{o_pari} for \code{i} ranging from 1 to \code{(p^2-p)/2},
+#' \code{ctil}, and \code{pd}. All entries are \code{NA}.
+#' 
+#' @examples
+#' make_mask_names(2)
+make_mask_names <- function(p) {
+  checkmate::assert_count(p, positive = TRUE)
+  
+  q <- (p^2 - p) / 2
+  
+  # Build names in the documented order; omit o_par when q == 0
+  o_names <- if (q > 0) paste0("o_par", seq_len(q)) else character(0)
+  
+  names_order <- c(
+    paste0("mu", seq_len(p)),
+    paste0("sigltil", seq_len(p)),
+    paste0("sigrtil", seq_len(p)),
+    "ctil",
+    "pd",
+    o_names
+  )
+  
+  
+  # Ensure names length matches numparms(p)
+  expected_len <- numparms(p)
+  if (length(names_order) != expected_len) {
+    stop(
+      "Internal error: names length (", length(names_order),
+      ") does not match numparms(p) = ", expected_len, "."
+    )
+  }
+  
+  stats::setNames(rep(NA_real_, length(names_order)), names_order)
+}
+
+
+===== FILE: R/math_to_bio.R =====
+#' Converts parameters from the math scale to the biological scale
+#'
+#' @param param_vector A vector of unconstrained numeric values. In a case
+#' where \code{p} environmental variables are used, i.e., \code{dim(env_dat)[3]} 
+#' is \code{p} for the \code{env_dat} argument of the \code{loglik_math} or 
+#' \code{loglik_bio} functions, this argument must have length 
+#' \code{3*p+(p^2-p)/2+2}.
+#' 
+#' @returns A named list of parameters to pass to the loglik_bio function.
+#' Names are mu, sigltil, sigrtil, o_mat, ctil, pd.
+#' @export
+#'
+#' @examples
+#' math_to_bio(param_table_example[1, ])
+math_to_bio <- function(param_vector) {
+  o_par <- param_vector[grep("o_par", names(param_vector))] |> as.numeric()
+  param_list <- list(
+    mu = param_vector[grep("mu", names(param_vector))] |>
+      as.numeric(),
+    sigltil = param_vector[grep("sigltil", names(param_vector))] |>
+      exp() |>
+      as.numeric(),
+    sigrtil = param_vector[grep("sigrtil", names(param_vector))] |>
+      exp() |>
+      as.numeric(),
+    ctil = param_vector[grep("ctil", names(param_vector))] |>
+      as.numeric(),
+    pd = param_vector[grep("pd", names(param_vector))] |>
+      as.numeric() |>
+      expit(),
+    o_mat = build_orthogonal_matrix(o_par)
+  )
+  param_list
+}
+
+===== FILE: R/mll_df_example.R =====
+#' @title Fitted maximum liklihood example
+#' @description A data.frame with 100 fitted optimizations
+#' of the maximum likelihood
+#' @format A data frame with fitted parameters, the
+#' value of the likelihood function at numerical maximum
+#' and the flag for convergency
+#' @details It helps to test the methods for fitted objects
+"mll_df_example"
+
+===== FILE: R/mus_virtualis.R =====
+#' @title DATASET_TITLE
+#' @description DATASET_DESCRIPTION
+#' @format A data frame with 20 rows and 4 variables:
+#' \describe{
+#'   \item{\code{name}}{character COLUMN_DESCRIPTION}
+#'   \item{\code{latitude}}{double COLUMN_DESCRIPTION}
+#'   \item{\code{longitude}}{double COLUMN_DESCRIPTION}
+#'   \item{\code{presence}}{double COLUMN_DESCRIPTION}
+#' }
+#' @details DETAILS
+"mus_virtualis"
+
+===== FILE: R/numparms.R =====
+#' Get the number of parameters of the model given the number
+#' of environmental time serires
+#'
+#' @param p An integer with the number of environmental variables
+#'
+#' @returns An integer with the number of parameters
+#'
+#' @export
+#' @examples
+#' numparms(2)
+numparms <- function(p) {
+  # ctil, plus the O params, plus the mu, sigL and sigR params, plus pd
+  1 + (p^2 - p) / 2 + 3 * p + 1
+}
+
+===== FILE: R/occExample.R =====
+#' @title Ocurrence example
+#' @description A vector of 2000 ocurrencies of a Virtual species
+#' @format An binary (ones and zeros) vector of ocurrence of a virtual species.
+#' @details It helpts to test the log likelihood function
+"occExample"
+
+===== FILE: R/optim_mll_old.R =====
+#' Optimize Multivariate Log-Likelihood For Species Distribution Model
+#'
+#' Performs optimization of a multivariate log-likelihood function using the
+#' \pkg{ucminf} algorithm. Multiple random starting points are used to reduce
+#' the risk of local optima. Parallelization is supported for faster execution.
+#'
+#' @param env_dat A 3D numeric array of environmental time series data.
+#' @param occ A logical or numeric vector indicating presence or absence (1/0).
+#' @param parallel Logical; if \code{TRUE}, optimization runs in parallel using
+#' \pkg{furrr} and \pkg{future}. Defaults to \code{FALSE}.
+#' @param numstarts Integer; number of random starting points for optimization.
+#' Defaults to \code{100}.
+#'
+#' @return A tibble with optimized parameter sets and their corresponding
+#' log-likelihood values, sorted in decreasing order of likelihood.
+#' Columns include:
+#' \itemize{
+#'   \item Estimated parameters.
+#'   \item \code{value}: the optimized log-likelihood.
+#'   \item \code{convergence}: convergence code from \pkg{ucminf}.
+#'   \item \code{index}: rank of the solution.
+#' }
+#'
+#' @details
+#' The optimization uses \code{ucminf::ucminf()} with central differences for
+#' gradients and relaxed tolerances for robustness. Parallelization uses
+#' \pkg{future} and \pkg{furrr} when \code{parallel = TRUE}.
+#'
+#' @note
+#' Presence-absence filtering is applied internally to \code{envdat} before
+#' optimization.
+#'
+#' @examples
+#' # Example with subset of environmental data and occurrence vector
+#' optim_df <- optim_mll_old(envdat_new_ex[, , ], occExample[], numstarts = 5)
+#'
+#' @seealso \code{\link[ucminf]{ucminf}}, \code{\link[furrr]{future_map}}
+#' @export
+optim_mll_old <- function(env_dat, occ, parallel = FALSE, numstarts = 100) {
+  # env_dat: must be an array with at least 2 dimensions. We consider:
+  # locations x time for one environmental variable and
+  # location x time x environmental variable 2d and upper dimensions
+  # This prevents passing a vector or 1D array by mistake.
+  checkmate::assert_array(env_dat, min.d = 2)
+  checkmate::assert(
+    checkmate::check_logical(occ, any.missing = FALSE, min.len = 1),
+    checkmate::check_integerish(occ,
+      lower = 0,
+      upper = 1,
+      any.missing = FALSE,
+      min.len = 1
+    ),
+    .var.name = "occ"
+  )
+  
+  env_dat_ex_occ <- env_dat[occ == 1 , ,]
+
+  # Get parameters to input in model, given environment of occurrence data
+  params_table <- start_parms(env_dat = env_dat_ex_occ, num_starts = numstarts)
+  list_of_pars <- split(params_table, seq_len(nrow(params_table)))
+  list_of_pars <- Map(unlist, list_of_pars)
+
+  # function generating of functions
+  # useful to pass the environmental parameters and creates a function
+  # that catch the parameters in the parallelization
+
+  f_gen <- function(env_dat_, occ_) {
+    function(params) {
+      # minimization with ucminf algorithm.
+      # we switch sign with negative = TRUE flag
+      suppressWarnings({
+        res <- ucminf::ucminf(
+          par = params,
+          fn = loglik_math,
+          env_dat = env_dat_,
+          occ = occ_,
+          negative = TRUE,
+          num_threads = RcppParallel::defaultNumThreads(),
+          control = list(
+            grtol = 1e-4, # Looser gradient tolerance
+            xtol = 1e-12, # Looser parameter tolerance
+            maxeval = 1000, # More function evaluations
+            grad = "central" # Use central differences if analytical grad fails
+          ),
+          hessian = FALSE
+        )
+        output <- c(res$par, value = -res$value, convergence = res$convergence)
+      })
+      output
+    }
+  }
+  f <- f_gen(env_dat_ = env_dat, occ_ = occ)
+  if (parallel) {
+    with(future::plan(future.callr::callr), local = TRUE)
+    res <- furrr::future_map(list_of_pars, \(x) f(x),
+      .options = furrr::furrr_options(seed = NULL),
+      .progress = TRUE
+    )
+  } else {
+    res <- purrr::map(list_of_pars, \(x) f(x), .progress = TRUE)
+  }
+  res <- purrr::reduce(res, rbind) |>
+    as.data.frame() |>
+    tibble::as_tibble()
+  res <- res[order(res$value, decreasing = TRUE), ]
+  res$index <- seq_len(nrow(res))
+  res
+}
+
+===== FILE: R/optim_mll.R =====
+#' Optimize Multivariate Log-Likelihood For Species Distribution Model
+#'
+#' Performs optimization of a multivariate log-likelihood function using the
+#' \pkg{ucminf} algorithm. Multiple random starting points are used to reduce
+#' the risk of local optima. Parallelization is supported for faster execution.
+#'
+#' @param env_dat A 3D numeric array of environmental time series data.
+#' @param occ A logical or numeric vector indicating presence or absence (1/0).
+#' @param mask_vector A vector that fix a parameter before pass to the
+#' optimizer. To check the name of the parameters you can check with 
+#' 
+#' @param parallel Logical; if \code{TRUE}, optimization runs in parallel using
+#' \pkg{furrr} and \pkg{future}. Defaults to \code{FALSE}.
+#' @param numstarts Integer; number of random starting points for optimization.
+#' Defaults to \code{100}.
+#'
+#' @return A tibble with optimized parameter sets and their corresponding
+#' log-likelihood values, sorted in decreasing order of likelihood.
+#' Columns include:
+#' \itemize{
+#'   \item Estimated parameters.
+#'   \item \code{value}: the optimized log-likelihood.
+#'   \item \code{convergence}: convergence code from \pkg{ucminf}.
+#'   \item \code{index}: rank of the solution.
+#' }
+#'
+#' @details
+#' The optimization uses \code{ucminf::ucminf()} with central differences for
+#' gradients and relaxed tolerances for robustness. Parallelization uses
+#' \pkg{future} and \pkg{furrr} when \code{parallel = TRUE}.
+#'
+#' @note
+#' Presence-absence filtering is applied internally to \code{envdat} before
+#' optimization.
+#'
+#' @examples
+#' # Example with subset of environmental data and occurrence vector
+#' optim_df <- optim_mll(envdat_new_ex[1:5, , ], occExample[1:5], numstarts = 5)
+#' optim_df_mask <- optim_mll(envdat_new_ex[1:5, , ],
+#'  occExample[1:5],
+#'   mask_vector = c(pd = Inf), 
+#'   numstarts = 5)
+#'
+#' @seealso \code{\link[ucminf]{ucminf}}, \code{\link[furrr]{future_map}}
+#' @export
+optim_mll <- function(env_dat,
+                           occ,
+                           mask_vector = NULL,
+                           parallel = FALSE, numstarts = 100) {
+  # env_dat: must be an array with at least 2 dimensions. We consider:
+  # locations x time for one environmental variable and
+  # location x time x environmental variable 2d and upper dimensions
+  # This prevents passing a vector or 1D array by mistake.
+  checkmate::assert_array(env_dat, min.d = 2)
+  checkmate::assert(
+    checkmate::check_logical(occ, any.missing = FALSE, min.len = 1),
+    checkmate::check_integerish(occ,
+                                lower = 0,
+                                upper = 1,
+                                any.missing = FALSE,
+                                min.len = 1
+    ),
+    .var.name = "occ"
+  )
+  
+  env_dat_ex_occ <- env_dat[occ == 1 , ,]
+  
+  # Get parameters to input in model, given environment of occurrence data
+  params_table <- start_parms(env_dat = env_dat_ex_occ,
+                              mask_vector = mask_vector,
+                              num_starts = numstarts)
+  list_of_pars <- split(params_table,
+                        seq_len(nrow(params_table)))
+  list_of_pars <- Map(unlist, list_of_pars)
+  
+  # function generating of functions
+  # useful to pass the environmental parameters and creates a function
+  # that catch the parameters in the parallelization
+  
+  f_gen <- function(env_dat_, occ_) {
+    function(params) {
+      # minimization with ucminf algorithm.
+      # we switch sign with negative = TRUE flag
+      suppressWarnings({
+        res <- ucminf::ucminf(
+          par = params,
+          fn = loglik_math,
+          env_dat = env_dat_,
+          mask_vector = mask_vector,
+          occ = occ_,
+          negative = TRUE,
+          num_threads = RcppParallel::defaultNumThreads(),
+          control = list(
+            grtol = 1e-4, # Looser gradient tolerance
+            xtol = 1e-12, # Looser parameter tolerance
+            maxeval = 1000, # More function evaluations
+            grad = "central" # Use central differences if analytical grad fails
+          ),
+          hessian = FALSE
+        )
+        output <- c(res$par, value = -res$value, convergence = res$convergence)
+      })
+      output
+    }
+  }
+  f <- f_gen(env_dat_ = env_dat, occ_ = occ)
+  if (parallel) {
+    with(future::plan(future.callr::callr), local = TRUE)
+    res <- furrr::future_map(list_of_pars, \(x) f(x),
+                             .options = furrr::furrr_options(seed = NULL),
+                             .progress = TRUE
+    )
+  } else {
+    res <- purrr::map(list_of_pars, \(x) f(x), .progress = TRUE)
+  }
+  res <- purrr::reduce(res, rbind) |>
+    as.data.frame() |>
+    tibble::as_tibble()
+  res <- res[order(res$value, decreasing = TRUE), ]
+  res$index <- seq_len(nrow(res))
+  res
+}
+
+===== FILE: R/param_list_example.R =====
+#' @title Parameter list example
+#' @description A list with parameters to test the log likelihood function
+#' @format A list with parameters ctil , O, mu, sigLtil, sigRtil, pd
+#' @details This list is passed to functions to test it functionality
+"param_list_example"
+
+===== FILE: R/paramListExample.R =====
+#' @title Parameter list example
+#' @description A list with parameters to test the log likelihood function
+#' @format A list with parameters ctil , O, mu, sigLtil, sigRtil, pd
+#' @details This list is passed to functions to test it functionality
+"paramListExample"
+
+===== FILE: R/param_table_example.R =====
+#' @title Environmental parameter table
+#' @description An data frame with a set of 100 parameters to test the
+#' optimization of the likelihood function
+#' @format A data.frame with with dimensions 9 columns and 100 rows:
+#' The parameters are mu1, mu2, sigl1, sigl2, sigr1, sigr1, ctil, pd, and o_par1
+#' @details This set of parameters correspond to the case of a two environmental
+#' time series fit
+"param_table_example"
+
+===== FILE: R/RcppExports.R =====
+# Generated by using Rcpp::compileAttributes() -> do not edit by hand
+# Generator token: 10BE3573-1514-4C36-9D1C-5A225CD40393
+
+#' Compute likelihood for LTSG model
+#'
+#' This function calculates a likelihood-like measure using orthogonal matrices,
+#' environmental data, and diagonal matrices, leveraging parallel computation.
+#'
+#' @name like_ltsg
+#' @title Compute likelihood for LTSG model
+#' @param mu Numeric vector of means (length equal to number of rows in `env_m`)
+#' @param env_m Numeric matrix of environmental data
+#' @param dl_mat Diagonal matrix (as NumericMatrix)
+#' @param drl_mat Diagonal matrix (as NumericMatrix)
+#' @param ortho_m Numeric matrix (orthogonal basis)
+#' @param q Integer, number of rows for reshaping
+#' @param r Integer, number of columns for reshaping.
+#' @return A numeric vector of length `r` with computed sums.
+NULL
+
+like_ltsg <- function(mu, env_m, dl_mat, drl_mat, ortho_m, q, r) {
+    .Call(`_xsdmMle_like_ltsg`, mu, env_m, dl_mat, drl_mat, ortho_m, q, r)
+}
+
+
+===== FILE: R/sp_virtual_example.R =====
+#' @title sp_virtual_example
+#' @description An example of a virtual species
+#' @format A data frame with 60 rows and 4 variables:
+#' \describe{
+#'   \item{\code{name}}{character COLUMN_DESCRIPTION}
+#'   \item{\code{latitude}}{double COLUMN_DESCRIPTION}
+#'   \item{\code{longitude}}{double COLUMN_DESCRIPTION}
+#'   \item{\code{presence}}{double COLUMN_DESCRIPTION}
+#' }
+#' @details DETAILS
+"sp_virtual_example"
+
+===== FILE: R/start_parms.R =====
+#' startparms Starting parameters for the optimization.
+#' Given a set of ranges of values of environmental variables where the
+#' presence of a species occurs,generates a Latin hypercube design
+#' for the parameters based on the Sobol' low-discrepancy sequence.
+#'
+#' @param env_dat The environmental array given the observed occurrences
+#' @param mask_vector Either NULL or a named numeric vector Names must be as specified in Details, in the precise order 
+#' specified there. The NULL case means all parameters are in param_vector. 
+#' Non-null means non-NA parameters in \code{mask_vector} are used and NA parameters 
+#' in \code{mask} are filled in with the entries of \code{param_vector}, in order. 
+#' So, in particular, the length of \code{param_vector} must equal the number of 
+#' NA entries of \code{mask_vector}. The most common case for most applications will be 
+#' \code{mask_vector=NULL}. Entries of \code{mask_vector} are interpreted on the math scale.
+#' @param quant_vec A vector of quantiles. Are the bounds of the range to create
+#' the hypercube
+#' @param num_starts The number of samples of the hypercube
+#'
+#' @returns A data frame with samples for each parameter to optimize
+#' @export
+#'
+#' @examples
+#' env_dat <- envdat_new_ex[occExample == 1 , , ]
+#' start_parms(env_dat)
+#' start_parms(env_dat, mask_vector = c(pd = 1))
+start_parms <- function(env_dat,
+                        mask_vector = NULL,
+                        quant_vec = c(0.1, 0.5, 0.9),
+                        num_starts = 100) {
+  checkmate::assert_array(env_dat, min.d = 1, null.ok = FALSE)
+  checkmate::assert_vector(quant_vec, len = 3, strict = TRUE, null.ok = FALSE)
+  checkmate::assert_number(num_starts)
+
+  range_df <- get_range_df(env_dat, quant_vec)
+  get_start_parms(range_df, num_starts)
+  
+  if(is.null(mask_vector)){
+    get_start_parms(range_df, num_starts)
+  } else {
+    diff_names <- setdiff(rownames(range_df), names(mask_vector))
+    get_start_parms(range_df[diff_names, ], num_starts)
+  }
+}
+
+===== FILE: R/vsp.R =====
+#' Generate a virtual species probability map
+#'
+#' Creates a virtual species probability-of-detection map based on environmental 
+#' time-series data and a set of species-specific parameters. 
+#'
+#' @param env_data A named list of time-series raster objects (e.g., bioclimatic
+#'  variables). Each element should be a `SpatRaster` or similar object from the
+#'  `terra` package.
+#' @param param_list A named list of parameters required by `log_prob_detect()`.
+#'   Must include `mu`, `sigl`, `sigr`, `ctil`, `pd`, and `o_mat`.
+#' @param return_raster Logical. If `TRUE`, returns a `SpatRaster` object with
+#' probabilities. If `FALSE`, returns a tibble with columns `x`, `y`, and
+#' `probs`.
+#'
+#' @return Either:
+#'   * A `SpatRaster` object (if `return_raster = TRUE`), or
+#'   * A tibble with coordinates and probability values
+#'   (if `return_raster = FALSE`).
+#'
+#' @details
+#' Internally, the function:
+#' \enumerate{
+#'   \item Converts the list of rasters into an array using `env_data_array()`.
+#'   \item Applies `log_prob_detect()` with the provided parameters.
+#'   \item Exponentiates the log-probabilities to obtain detection
+#'   probabilities.
+#' }
+#'
+#' @examples
+#' # Example using CMCC climate model data
+#' bio1_ts <- terra::unwrap(cmcc_cm_bio1)
+#' bio12_ts <- terra::unwrap(cmcc_cm_bio12)
+#' env_data <- list(bio1 = bio1_ts, bio12 = bio12_ts)
+#' param_list_example <- list(
+#'   mu = c(10, 100),
+#'   sigltil = c(2, 10),
+#'   sigrtil = c(2, 10),
+#'   ctil = c(0.5, 0.5),
+#'   pd = 0.8,
+#'   o_mat = matrix(0, nrow = 2, ncol = 2)
+#' )
+#' vsp(env_data, param_list_example, return_raster = TRUE)
+#'
+#' @seealso [env_data_array()], [log_prob_detect()], [terra::rast()]
+#' @export
+vsp <- function(env_data, param_list, return_raster) {
+  # Validate inputs using checkmate
+  checkmate::assert_list(env_data,
+    types = "SpatRaster",
+    min.len = 1,
+    any.missing = FALSE
+  )
+  checkmate::assert_list(param_list, names = "unique", any.missing = FALSE)
+  checkmate::assert_true(
+    all(
+      c("mu", "sigltil", "sigrtil", "ctil", "pd", "o_mat") %in% names(param_list)
+    ),
+    .var.name = "param_list must contain: mu, sigltil, sigrtil, ctil, pd, o_mat"
+  )
+  checkmate::assert_flag(return_raster)
+
+  # Convert environmental data to array
+  env_m <- env_data_array(env_data)
+
+  # Generate function for probability calculation
+  f <- function(env_) {
+    function(mu, sigltil, sigrtil, ctil, pd, o_mat) {
+      log_prob_detect(env_, mu, sigltil, sigrtil, ctil, pd, o_mat)
+    }
+  }
+
+  # Apply the function to the environmental array
+
+  f_par <- f(env_m)
+
+  # Extract coordinates and CRS
+  coords <- terra::crds(env_data[[1]])
+  crs_val <- terra::crs(env_data[[1]])
+
+  # Compute probabilities
+  probs <- suppressWarnings(do.call(f_par, args = param_list))
+  probs <- exp(probs)
+
+  # Return result
+  if (!return_raster) {
+    data.frame(coords, probs) |> tibble::as_tibble()
+  } else {
+    data.frame(coords, probs) |>
+      terra::rast(crs = crs_val)
+  }
+}
+
+===== FILE: R/xsdmMle-package.R =====
+#' @importFrom Rcpp sourceCpp
+#' @useDynLib xsdmMle, .registration = TRUE
+#' @import Rcpp
+#' @importFrom RcppParallel RcppParallelLibs
+"_PACKAGE"
+
+===== FILE: R/zzz.R =====
+.onLoad <- function(libname, pkgname) {
+  # Set future.globals.maxSize to your desired default value (e.g., 1 GB)
+  options(future.globals.maxSize = 2.0 * 1024^3) # 1 GB in bytes
+}
